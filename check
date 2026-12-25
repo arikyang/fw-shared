@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""同一個測試，合併前、合併後各跑一次，再逐項比較。
+
+在共用庫或產品的 repo 裡執行，拿目前的 commit 和 main 比：
+  check           一般修改
+  check --fix     修 bug，另外要求至少一項「合併前失敗、合併後通過」
+  check --move    搬進共用庫，另外要求隨機輸入的輸出（SAME）完全相同
+
+結束碼：0 可以合併　1 擋下　2 沒有問題，但要人核准
+測試的約定：`make run T=測試檔` 建置並執行一個測試檔。每個判斷印一行「PASS 名稱」或「FAIL 名稱」，
+跑完結束碼是 0。其他情況（建不起來、當掉、逾時、沒有任何判斷）都算沒有結果。
+"""
+import argparse, collections, os, re, shutil, signal, subprocess, sys, tempfile
+from pathlib import Path
+
+LIMIT = int(os.environ.get("CHECK_TIMEOUT", "60"))      # 每個測試最多幾秒
+# agent 可以自由修改的路徑。其他既有檔案都是考卷，修改或刪除要人核准
+FREE = re.compile(r"(src|port|include|config|docs)/|modules/[^/]+/(?!tests/|bdd\.md|ports/fake)|README\.md$")
+# 可以自由新增的考卷：測試、轉接，以及把錯誤放回去的 patch
+ADD = re.compile(r"(tests|scenarios|modules/[^/]+/tests)/([^/]+\.c|[^/]+\.patch|adapter_[^/]+\.h)$")
+
+
+def git(repo, *args):
+    p = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True)
+    if p.returncode:
+        sys.exit(f"check：git {' '.join(args)} 失敗：{p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+def inside(repo, old, new):
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", old, new], capture_output=True).returncode == 0
+
+
+def main_of(repo):
+    refs = git(repo, "for-each-ref", "--format=%(refname:short)").split()
+    return git(repo, "rev-parse", "origin/main" if "origin/main" in refs else "main")
+
+
+def show(repo, rev, path):
+    return subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
+
+
+def files(repo, rev):
+    return git(repo, "ls-tree", "-r", "--name-only", rev).splitlines()
+
+
+def pin(repo, rev):                                     # 產品鎖定的共用庫版本
+    m = re.match(r"160000 commit (\w+)", git(repo, "ls-tree", rev, "shared"))
+    return m and m[1]
+
+
+def export(repo, code, exam, dst):
+    """程式取自 code，考卷一律取自 exam，兩邊才能用同一份考卷比較。"""
+    for rev, keep in ((code, True), (exam, False)):
+        with tempfile.TemporaryDirectory() as tmp:
+            tar = subprocess.run(["git", "-C", str(repo), "archive", rev], capture_output=True, check=True).stdout
+            subprocess.run(["tar", "-x", "-C", tmp], input=tar, check=True)
+            for f in files(repo, rev):
+                if bool(FREE.match(f)) == keep and Path(tmp, f).is_file():
+                    Path(dst, f).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(Path(tmp, f), Path(dst, f))
+    return Path(dst)
+
+
+def run(tree, test):
+    """回傳 {判斷: True 通過／False 失敗／字串 輸出}。沒有結果時回傳原因。"""
+    p = subprocess.Popen(["make", "-s", "-f", "Makefile", "run", f"T={test}"], cwd=tree, text=True, errors="replace",
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        return "逾時"
+    if p.returncode:
+        why = [x for x in (out + err).splitlines() if x.strip() and not x.startswith("make")]
+        why = [x for x in why if "error" in x] or [x for x in why if not x.startswith(("PASS", "FAIL", "SAME"))] or ["當掉或提早結束"]
+        return why[0][:160]
+    items, seen = {}, collections.Counter()
+    for kind, name in re.findall(r"^(PASS|FAIL|SAME) (.+)$", out, re.M):
+        name, value = name.rsplit(" ", 1) if kind == "SAME" else (name, kind == "PASS")
+        seen[name] += 1
+        items[f"{name} #{seen[name]}" if seen[name] > 1 else name] = value
+    return items or "沒有任何判斷"
+
+
+class Check:
+    def __init__(self, opt, tmp):
+        self.opt, self.tmp, self.n = opt, tmp, 0
+        self.stop, self.ask, self.todo, self.count = [], [], [], collections.Counter()
+
+    def dir(self):
+        self.n += 1
+        return Path(self.tmp, str(self.n))
+
+    def exam(self, repo, old, new):
+        """考卷只能增加。修改或刪除既有考卷要人核准。"""
+        for line in git(repo, "diff", "--name-status", "--no-renames", old, new).splitlines():
+            kind, path = line.split("\t")
+            if path == "shared" or FREE.match(path) or path == "products.txt" or (kind == "A" and ADD.match(path)):
+                continue
+            if kind == "A" and re.match(r"modules/[^/]+/(tests|ports)/", path):
+                continue
+            self.ask.append(f"{'新增' if kind == 'A' else '刪除' if kind == 'D' else '修改'}了 {path}")
+
+    def judge(self, who, test, before, after, fresh, known):
+        """before、after、放回錯誤三個目錄，跑同一個測試檔。fresh：新功能，沒有合併前。known：允許待修。"""
+        at, scenario = f"{who}　{test}", "scenarios/" in test
+        a = run(after, test)
+        if isinstance(a, str):
+            return self.stop.append(f"{at}：合併後沒有結果（{a}）")
+        bad = self.put_back(after, test, scenario) if False not in a.values() else None
+        b = run(before, test)
+        if isinstance(b, str):
+            if fresh:
+                b = {}
+            elif isinstance(bad, dict) and False in bad.values() and not scenario:
+                b = bad                                 # 舊版缺少新介面，用放回錯誤的新版當作合併前
+            else:
+                return self.stop.append(f"{at}：合併前沒有結果（{b}）")
+        for item in [*b, *(i for i in a if i not in b)]:
+            old, new, here = b.get(item), a.get(item), f"{at}：{item}"
+            if new is None:
+                self.stop.append(f"{here}：這次沒有跑到")
+            elif isinstance(new, str):
+                self.count["輸出相同" if old == new else "輸出改變"] += 1
+                if self.opt.move and old != new:
+                    self.stop.append(f"{here}：搬移前後輸出不同")
+            elif new:
+                self.count["修好" if old is False else "沒有影響" if old else "新項目"] += 1
+            elif old is False and known:
+                self.todo.append(here)
+            else:
+                self.stop.append(f"{here}：" + ("這次改壞的" if old else "新項目沒有通過" if old is None else "還沒修好"))
+
+    def put_back(self, after, test, scenario):
+        """把測試附的 patch（放回錯誤）套上去，測試必須失敗，才算真的測得到。"""
+        root = Path("shared") if scenario else Path()
+        patch = after / Path(test).with_suffix(".patch")
+        if not patch.exists():
+            return self.ask.append(f"{test} 沒有附 patch，無法證明測得到") if scenario else None
+        tree = shutil.copytree(after, self.dir(), ignore=shutil.ignore_patterns("build"))
+        p = subprocess.run(["patch", "-p1", "-s", "-f", "-i", str(patch.resolve())], cwd=tree / root, capture_output=True, text=True)
+        bad = run(tree, test) if p.returncode == 0 else "patch 套不上去"
+        if isinstance(bad, str):
+            self.ask.append(f"{self.who}　{test}：放回錯誤後沒有結果（{bad}）")
+        elif False not in bad.values():
+            self.ask.append(f"{self.who}　{test}：放回錯誤也測不到，可能沒有真的用到共用模組")
+        return bad
+
+    def product(self, who, repo, old, new, lib, lib_old, lib_new, marks, known):
+        self.who = who
+        before = export(repo, old, new, self.dir())
+        after = export(repo, new, new, self.dir())
+        if lib_new:                                     # 第一次接入時，合併前也放同一版，測試才有共同的工具可用
+            export(lib, lib_old or lib_new, lib_new, before / "shared")
+            export(lib, lib_new, lib_new, after / "shared")
+        known_bdd = " ".join(show(repo, old, f) for f in files(repo, old) if re.match(r"tests/[^/]+\.c$", f))
+        tests = [f for f in files(repo, new) if re.match(r"tests/[^/]+\.c$", f)]
+        for t in tests + [f"shared/scenarios/{s}.c" for s, mark in marks.items() if mark.startswith("要跑")]:
+            self.judge(who, t, before, after, self.fresh(repo, new, "bdd.md", t, known_bdd), known)
+
+    @staticmethod
+    def fresh(repo, rev, bdd, test, tested):
+        """新功能：測試寫明 BDD 編號，bdd.md 有這一條，而且 main 上還沒有測試連到它。"""
+        ids = re.findall(r"BDD[:：]\s*([\w-]+)", show(repo, rev, test))
+        promised = re.findall(r"^#+\s*([\w-]+)", show(repo, rev, bdd), re.M)
+        return bool(ids) and all(i in promised and not re.search(rf"BDD[:：]\s*{re.escape(i)}\b", tested) for i in ids)
+
+    def report(self):
+        for title, lines in (("待修，產品先留在舊版", self.todo), ("要人核准", self.ask), ("擋下", self.stop)):
+            shown = list(dict.fromkeys(lines))
+            print(*([f"{title}（{len(shown)}）"] + [f"  {x}" for x in shown[:12]] + (["  …"] if len(shown) > 12 else [])) if shown else [], sep="\n", end="\n" if shown else "")
+        code = 1 if self.stop else 2 if self.ask else 0
+        print("　".join(f"{k} {v}" for k, v in self.count.items()) or "沒有任何結果")
+        print("結果：" + ("可以合併", "擋下", "等人核准")[code])
+        return code
+
+
+def registry(text):
+    """products.txt：產品一行（名稱、位置），底下縮排的是每個情境「要跑」或「不適用　理由」。"""
+    out = {}
+    for line in text.splitlines():
+        w = line.split(None, 1)
+        if w and not line.startswith("#"):
+            if line[0].isspace():
+                out[name][1][w[0]] = w[1].strip() if len(w) > 1 else ""
+            else:
+                name = w[0]
+                out[name] = (w[1].strip(), {})
+    return out
+
+
+def library(c, repo, old, new):
+    c.exam(repo, old, new)
+    was, now = registry(show(repo, old, "products.txt")), registry(show(repo, new, "products.txt"))
+    names = [Path(f).stem for f in files(repo, new) if re.match(r"scenarios/[^/]+\.c$", f)]
+    for p, (url, marks) in now.items():
+        for s in names:
+            if not marks.get(s, "").startswith(("要跑", "不適用")):
+                c.stop.append(f"products.txt：{p} 沒有標 {s} 要跑還是不適用")
+            elif marks[s].startswith("不適用") and was.get(p, ("", {}))[1].get(s) != marks[s]:
+                c.ask.append(f"products.txt：{p} 的 {s} 標成 {marks[s]}")
+    c.ask += [f"products.txt：移除了或改了 {p}" for p in was if p not in now or now[p][0] != was[p][0]]
+    if c.stop:
+        return
+    before, after = export(repo, old, new, c.dir()), export(repo, new, new, c.dir())
+    c.who, had = "共用庫", files(repo, old)
+    for t in files(repo, new):
+        m = re.match(r"(modules/[^/]+)/tests/[^/]+\.c$", t)
+        if m:
+            tested = " ".join(show(repo, old, f) for f in had if f.startswith(m[1] + "/tests/"))
+            c.judge("共用庫", t, before, after, not any(f.startswith(m[1] + "/") for f in had)
+                    or c.fresh(repo, new, m[1] + "/bdd.md", t, tested), False)
+    for p, (url, marks) in now.items():                 # 產品程式不變，只換共用庫
+        src = url if "://" in url else str(Path(repo, url).resolve())
+        clone = c.dir()
+        git(".", "clone", "-q", src, str(clone))
+        at = main_of(clone)
+        print(f"  {p} @{at[:7]}")
+        c.product(p, clone, at, at, repo, old, new, marks, True)
+    opened(c, repo, old, new, old)
+
+
+def product(c, repo, old, new):
+    c.exam(repo, old, new)
+    name = Path(git(repo, "config", "--default", str(repo), "remote.origin.url")).name.removesuffix(".git")
+    lib, was, now = Path(repo, "shared"), pin(repo, old), pin(repo, new)
+    marks = {}
+    if now:
+        latest = main_of(lib)
+        print(f"  共用庫 {(was or '沒有')[:7]} → {now[:7]}")
+        if not inside(lib, now, latest):
+            c.stop.append(f"鎖定的共用庫 {now[:7]} 不在共用庫的 main 上")
+        if was and not inside(lib, was, now):
+            c.ask.append(f"共用庫從 {was[:7]} 退回 {now[:7]}")
+        entry = registry(show(lib, now, "products.txt")).get(name)
+        marks = entry[1] if entry else c.ask.append(f"{name} 還沒登記在 products.txt") or {}
+        if was != now:
+            opened(c, lib, was or git(lib, "hash-object", "-t", "tree", "/dev/null"), now, latest)
+    c.product(name, repo, old, new, lib, was, now, marks, False)
+
+
+def opened(c, lib, old, new, latest):
+    """有改到還沒開放自動合併的模組，就由人核准。從目前鎖定的版本比到新版，跳版也看得到。"""
+    allow = show(lib, latest, "automerge.txt").split()
+    changed = {m[1] for f in git(lib, "diff", "--name-only", old, new).splitlines()
+               if (m := re.match(r"modules/([^/]+)/(?!tests/)", f))}
+    if changed - set(allow):
+        c.ask.append(f"還沒開放自動合併的模組：{'、'.join(sorted(changed - set(allow)))}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--fix", action="store_true")
+    ap.add_argument("--move", action="store_true")
+    opt = ap.parse_args()
+    root = Path(git(".", "rev-parse", "--show-toplevel"))
+    if git(root, "status", "--porcelain"):
+        sys.exit("check：還有沒提交的修改，先 commit 再檢查")
+    old, new = main_of(root), git(root, "rev-parse", "HEAD")
+    print(f"check {root.name}　main {old[:7]} → {new[:7]}")
+    with tempfile.TemporaryDirectory(prefix="check-") as tmp:
+        c = Check(opt, tmp)
+        if not inside(root, old, new):
+            c.stop.append("先接上最新的 main，再重跑")
+        else:
+            (library if Path(root, "products.txt").exists() else product)(c, root, old, new)
+        if opt.fix and not c.count["修好"]:
+            c.stop.append("說是修 bug，但沒有任何一項「合併前失敗、合併後通過」")
+        sys.exit(c.report())

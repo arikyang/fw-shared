@@ -1,0 +1,24 @@
+name: check
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: check
+        env: {TITLE: "${{ github.event.pull_request.title }}"}
+        run: |
+          # 用 main 上的 check，PR 改不到自己的考官
+          git show origin/main:check > "$RUNNER_TEMP/check"
+          case "$TITLE" in fix*|修*) opt=--fix ;; move*|搬*) opt=--move ;; *) opt= ;; esac
+          code=0; python3 "$RUNNER_TEMP/check" $opt > "$RUNNER_TEMP/out" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/out"
+          { echo '```'; cat "$RUNNER_TEMP/out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # 2 是沒有問題但要人核准，由分支保護要求核准
+          [ "$code" = 0 ] || [ "$code" = 2 ]
