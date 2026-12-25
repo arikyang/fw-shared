@@ -61,15 +61,17 @@ def main(query):
         for line in (tmp / "lib/products.txt").read_text().splitlines():
             if line and line[0] not in " \t#":
                 name, url = line.split()[:2]
+                code_at = line.partition("程式：")[2].split() or ["src/"]      # 和 check 用同一份登記
+                globs = [p + "**/*.c" if p.endswith("/") else p for p in code_at if p.endswith(("/", ".c"))]
                 src = urljoin(home + "/", url) if "://" in home + url else str(Path(home, url).resolve())
                 if git(".", "clone", "-q", "--depth", "1", src, str(tmp / name)).returncode:
                     note.append(f"{name} 取不到，沒有查到它的程式")
-                for f in sorted((tmp / name).glob("src/**/*.c")):
+                for f in sorted({f for g in globs for f in (tmp / name).glob(g)}):
                     code, at = f.read_text(errors="replace"), (name, str(f.relative_to(tmp / name)))
                     docs[at] = (words(f.stem + " " + " ".join(functions(code))), words(code))
                     for m in re.findall(r'#include "(\w+)\.h"', code):
                         if m in modules:            # 產品自己有同名的檔案，就不是用共用的
-                            (own if list((tmp / name).glob(f"src/**/{m}.h")) else users)[m].append(at)
+                            (own if any(h for g in globs for h in (tmp / name).glob(g[:-3] + f"{m}.h" if g.endswith("/*.c") else f"{m}.h")) else users)[m].append(at)
         want = words(query)
         seen = collections.Counter(w for name, body in docs.values() for w in name | body)
         rare = {w: math.log(1 + len(docs) / seen[w]) for w in want if seen[w]}      # 沒人用過的字不計

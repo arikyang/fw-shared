@@ -91,6 +91,11 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("告訴你誰用過，可以參考", "用法可參考　A src/app.c" in out, out)
     code, out = find(a, "checksum")
     expect("產品自己有一份同名的，不能算在用共用模組", "B 自己有一份 crc16" in out and "用法可參考" not in out, out)
+    write(lib, {"products.txt": "A  ../A\n  x  要跑\nB  ../B\nD  ../D　程式：*.c fw/\n"})
+    repo(tmp / "D", {"top.c": "int blink_led(void)\n{\n    return 0;\n}\n", "fw/motor.c": "int spin_motor(void)\n{\n    return 0;\n}\n"})
+    for word, at in (("blink", "D top.c"), ("motor", "D fw/motor.c")):
+        code, out = find(a, word)
+        expect(f"程式不在 src/ 的產品，登記位置後也查得到：{at}", f"{at}　" in out, out)
     write(lib, {"modules/newmod/README.md": "# newmod\n\n- **做什麼**　藍牙配對\n", "modules/newmod/newmod.h": "int pair(void);\n"})
     code, out = find(a, "藍牙配對")
     expect("產品鎖在舊版，也查得到最新的模組", "■ newmod　藍牙配對" in out, out)
