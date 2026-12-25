@@ -63,6 +63,21 @@ check --move    搬進共用庫，或改用共用的，另外要求輸出完全�
 4. 在共用庫的 `products.txt` 登記產品和它的情境。
 5. 程式不在 `src/` 的產品，要在 `products.txt` 的產品那一行後面登記位置，例如 `名稱  網址　程式：grbl/`，或 `程式：*.c *.h`（`*` 不跨資料夾）。沒登記的話，`check` 比不出修改前後的差別，`find` 也查不到。
 
+## 在實機上執行
+
+加上 `HIL=1`，同一套測試就會編譯成 nRF52833 韌體，燒到 PCA10100 上執行，再收回結果：
+
+```text
+HIL=1 make run T=測試檔
+HIL=1 CHECK_TIMEOUT=100 shared/check
+```
+
+- 在 WSL 執行，環境變數寫在 `hil/hil.mk` 開頭。會覆寫板子上的程式，並用到最後兩頁 Flash。
+- 產品要有 `vendor/hil.c`（實機的硬體介面），`Makefile` 要加上 `ifdef HIL` 那一段，可以參考 fw-product-b。沒有加的產品，設了 `HIL=1` 還是跑模擬。
+- 時間由測試推進，`sim_boot` 是真的重置晶片。重播測試的設定放在 RAM，避免磨壞 Flash。
+- 輸出不完整、當掉、逾時、連不到板子，都算沒有結果。CI 沒有板子，只跑模擬。
+- 還測不到：真的斷電、無線、即時的時序與中斷。這些仍標 `PENDING_HIL`。
+
 ## 誰可以改什麼
 
 agent 可以自由修改 `modules/` 的程式與 README，以及產品的 `src/`、`port/`、`include/`、`config/`、`docs/` 和登記過的程式位置，也可以新增測試。其他既有檔案都是考卷，修改或刪除要人核准，包括 `check`、`Makefile`、模擬器、既有測試與 `automerge.txt`。
