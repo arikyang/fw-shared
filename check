@@ -4,7 +4,7 @@
 在共用庫或產品的 repo 裡執行，拿目前的 commit 和 main 比：
   check           一般修改
   check --fix     修 bug，另外要求至少一項「合併前失敗、合併後通過」
-  check --move    搬進共用庫，另外要求隨機輸入的輸出（SAME）完全相同
+  check --move    搬進共用庫，或改用共用的，另外要求隨機輸入的輸出（SAME）完全相同
 
 結束碼：0 可以合併　1 擋下　2 沒有問題，但要人核准
 測試的約定：`make run T=測試檔` 建置並執行一個測試檔。每個判斷印一行「PASS 名稱」或「FAIL 名稱」，
@@ -268,4 +268,6 @@ if __name__ == "__main__":
             (library if Path(root, "products.txt").exists() else product)(c, root, old, new)
         if opt.fix and not c.count["修好"]:
             c.stop.append("說是修 bug，但沒有任何一項「合併前失敗、合併後通過」")
+        if opt.move and not c.count["輸出相同"]:
+            c.stop.append("說是搬移，但沒有任何輸出（SAME）可以比對")
         sys.exit(c.report())
