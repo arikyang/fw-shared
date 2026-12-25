@@ -48,7 +48,7 @@ static void pop_front(arq_t *a)
 
 int arq_step(arq_t *a, uint32_t now, arq_ack_fn ack_fn, void *ctx)
 {
-    int ack = ack_fn(ctx);          /* always consumed, so a stale ACK cannot wait for the next frame */
+    int ack = a->waiting ? ack_fn(ctx) : 0;
 
     if (a->waiting) {
         if (ack) {
