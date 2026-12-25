@@ -399,6 +399,9 @@ def _():
     w = World(); w.main("A", {"src/app.c": app("A") + "int twice(int x) { return 2 * x; }\n", "tests/test_same.c": SAME})
     w.branch("A", {"src/app.c": app("A") + "int twice(int x) { return x + x; }\n"}); return w.check("A", "--move")
 
+@case("說是搬移，但沒有任何輸出可以比對", STOP, "沒有任何輸出")
+def _(): w = World(); w.branch("A", {"src/app.c": app("A") + "\n"}); return w.check("A", "--move")
+
 @case("搬移後輸出不同", STOP, "搬移前後輸出不同")
 def _():
     w = World(); w.main("A", {"src/app.c": app("A") + "int twice(int x) { return 2 * x; }\n", "tests/test_same.c": SAME})
