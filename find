@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""寫程式之前先查，有沒有現成的可以用。在共用庫或產品的 repo 裡執行：
+
+  find                      列出全部共用模組
+  find 重送 ack timeout     另外找出相近的模組，以及其他產品裡相近的程式
+
+查的一律是共用庫與各產品最新的 main，不是這個產品鎖定的版本。
+比對只看字面，所以全部模組每次都會列出來，由你判斷用途。沒有比對到，不代表沒有。
+"""
+import collections, math, re, subprocess, sys, tempfile
+from pathlib import Path
+from urllib.parse import urljoin
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def words(text):
+    """英文取每個字的前 5 個字母（resend、resends 視為相同），中文取相鄰兩個字。"""
+    out = {w[:5] for w in re.findall(r"[a-z][a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower().replace("_", " "))}
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        out |= {run[i:i + 2] for i in range(max(1, len(run) - 1))}
+    return out
+
+
+def checkout(repo, dst):
+    """取出最新的 main。連不上時用本機的版本，並回傳 False。"""
+    fresh = git(repo, "fetch", "-q", "origin").returncode == 0
+    rev = "origin/main" if git(repo, "rev-parse", "-q", "--verify", "origin/main").returncode == 0 else "HEAD"
+    tar = subprocess.run(["git", "-C", str(repo), "archive", rev], capture_output=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(dst)], input=tar)
+    return fresh
+
+
+def field(readme, name):
+    m = re.search(rf"^- \*\*{name}\*\*\s*(.+)$", readme, re.M)
+    return m[1].strip() if m else ""
+
+
+def functions(code):
+    return re.findall(r"^(?!static const|typedef)[A-Za-z_][\w \t\*]*?\b(\w+)\([^;{}]*\)\s*\{", code, re.M)
+
+
+def main(query):
+    top = Path(git(".", "rev-parse", "--show-toplevel").stdout.strip() or sys.exit("find：請在共用庫或產品的 repo 裡執行"))
+    lib = top if (top / "products.txt").exists() else top / "shared"
+    if not (lib / "products.txt").exists():
+        sys.exit("find：找不到共用庫，先執行 git submodule update --init")
+    with tempfile.TemporaryDirectory(prefix="find-") as tmp:
+        tmp, note, docs = Path(tmp), [], {}
+        (tmp / "lib").mkdir()
+        if not checkout(lib, tmp / "lib"):
+            note.append("共用庫連不上，用的是本機的版本，可能不是最新")
+        modules = {d.name: d for d in sorted((tmp / "lib/modules").iterdir())}
+        readme = {m: (d / "README.md").read_text() if (d / "README.md").exists() else "" for m, d in modules.items()}
+        for m, d in modules.items():
+            docs[m] = (words(m + " " + readme[m]), words(" ".join(f.read_text() for f in d.glob("*.[ch]"))))
+        home = git(lib, "config", "remote.origin.url").stdout.strip() or str(lib)      # 相對位置從共用庫的來源算起
+        users, own = collections.defaultdict(list), collections.defaultdict(list)
+        for line in (tmp / "lib/products.txt").read_text().splitlines():
+            if line and line[0] not in " \t#":
+                name, url = line.split()[:2]
+                src = urljoin(home + "/", url) if "://" in home + url else str(Path(home, url).resolve())
+                if git(".", "clone", "-q", "--depth", "1", src, str(tmp / name)).returncode:
+                    note.append(f"{name} 取不到，沒有查到它的程式")
+                for f in sorted((tmp / name).glob("src/**/*.c")):
+                    code, at = f.read_text(errors="replace"), (name, str(f.relative_to(tmp / name)))
+                    docs[at] = (words(f.stem + " " + " ".join(functions(code))), words(code))
+                    for m in re.findall(r'#include "(\w+)\.h"', code):
+                        if m in modules:            # 產品自己有同名的檔案，就不是用共用的
+                            (own if list((tmp / name).glob(f"src/**/{m}.h")) else users)[m].append(at)
+        want = words(query)
+        seen = collections.Counter(w for name, body in docs.values() for w in name | body)
+        rare = {w: math.log(1 + len(docs) / seen[w]) for w in want if seen[w]}      # 沒人用過的字不計
+        total = sum(rare.values()) or 1
+        # 名稱與說明算全分，只出現在程式裡算一半
+        score = {k: sum(v * (1 if w in name else .5 if w in body else 0) for w, v in rare.items()) / total for k, (name, body) in docs.items()}
+        best = sorted(docs, key=lambda k: -score[k])
+        near = [m for m in best if m in modules and score[m] >= .2][:3]
+        code = [k for k in best if k not in modules and score[k] >= .3][:5]
+
+        for m in near:
+            print(f"■ {m}　{field(readme[m], '做什麼')}")
+            for label in ("何時用", "不適合"):
+                print(f"    {label}　{field(readme[m], label)}")
+            print(f"    介面　shared/modules/{m}/{m}.h")
+            if users[m]:
+                print("    用法可參考　" + "、".join(" ".join(u) for u in users[m][:3]))
+        for m in sorted(own):
+            note.append(f"{own[m][0][0]} 自己有一份 {m}，沒有用共用的")
+        print("■ 全部共用模組" if not near else "■ 其他共用模組")
+        for m in modules:
+            if m not in near:
+                print(f"    {m}　{field(readme[m], '做什麼') or '（README 沒有寫做什麼）'}")
+        if query:
+            print("■ 其他產品裡相近的程式。用途相同就先搬進共用庫再用，不要照抄")
+            for k in code:
+                f = sorted(functions((tmp / k[0] / k[1]).read_text(errors="replace")), key=lambda x: -len(words(x) & want))
+                used = [m for m in modules if k in users[m]]
+                print(f"    {k[0]} {k[1]}　{'、'.join(f[:5])}" + (f"　（已使用 {'、'.join(used)}）" if used else ""))
+            if not code:
+                print("    沒有比對到。產品程式多半是英文，換英文或別的說法再查一次")
+        for n in note:
+            print("注意：" + n)
+
+
+if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
+    main(" ".join(sys.argv[1:]))
