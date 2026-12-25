@@ -2,24 +2,6 @@
 #include "bytepack.h"
 #include "nvmcfg.h"
 
-static uint32_t seq_mask(const nvmcfg_t *c)
-{
-    return c->seq_bytes >= 4u ? 0xFFFFFFFFu : ((1u << (8u * c->seq_bytes)) - 1u);
-}
-
-/* true if a is newer than b in modular sequence arithmetic of the configured width */
-static int seq_newer(const nvmcfg_t *c, uint32_t a, uint32_t b)
-{
-    uint32_t m = seq_mask(c);
-    uint32_t d = (a - b) & m;
-    return d != 0u && d <= (m >> 1);
-}
-
-static size_t body_len(const nvmcfg_t *c)
-{
-    return c->seq_bytes + (size_t)c->count * c->width;
-}
-
 static int64_t field(const nvmcfg_t *c, unsigned i, const uint8_t *p)
 {
     unsigned bits = 8u * c->width;
@@ -29,22 +11,16 @@ static int64_t field(const nvmcfg_t *c, unsigned i, const uint8_t *p)
     return (int64_t)(int32_t)raw;                                        /* signed: sign extended */
 }
 
-/* Reads slot s into c->rec. Returns 1 and its sequence number if the record is valid under the policy. */
-static int slot_valid(nvmcfg_t *c, unsigned s, uint32_t *seq)
+/* Reads the active block into c->rec. Returns 1 if its values are allowed under the policy. */
+static int read_block(nvmcfg_t *c)
 {
-    size_t body = body_len(c);
-    uint8_t *r = c->rec;
-
-    c->io.read(c->io.ctx, c->base + s * c->stride, r, body + 3u);
-    if (r[0] != c->magic) return 0;
-    if (crc16_calc(c->crc, &r[1], body) != bytes_get_le(&r[1u + body], 2u)) return 0;
+    abstore_load(&c->store, c->rec);
     if (c->policy == NVMCFG_REJECT) {
         for (unsigned i = 0; i < c->count; i++) {
-            int64_t v = field(c, i, &r[1u + c->seq_bytes + i * c->width]);
+            int64_t v = field(c, i, &c->rec[i * c->width]);
             if (v < c->items[i].min || v > c->items[i].max) return 0;
         }
     }
-    *seq = bytes_get_le(&r[1], c->seq_bytes);
     return 1;
 }
 
@@ -52,7 +28,7 @@ static int slot_valid(nvmcfg_t *c, unsigned s, uint32_t *seq)
 static void load(nvmcfg_t *c)
 {
     for (unsigned i = 0; i < c->count; i++) {
-        int64_t v = field(c, i, &c->rec[1u + c->seq_bytes + i * c->width]);
+        int64_t v = field(c, i, &c->rec[i * c->width]);
         if (c->policy == NVMCFG_CLAMP) {
             if (v < c->items[i].min) v = c->items[i].min;
             if (v > c->items[i].max) v = c->items[i].max;
@@ -65,19 +41,18 @@ int nvmcfg_init(nvmcfg_t *c)
 {
     if (c->count == 0u || c->items == NULL || c->val == NULL || c->crc == NULL) return -1;
     if (c->width < 1u || c->width > 4u || c->seq_bytes < 1u || c->seq_bytes > 4u) return -1;
-    if (1u + body_len(c) + 2u > NVMCFG_MAX_REC || c->stride < 1u + body_len(c) + 2u) return -1;
+    if (1u + c->seq_bytes + (size_t)c->count * c->width + 2u > NVMCFG_MAX_REC) return -1;
 
     for (unsigned i = 0; i < c->count; i++) c->val[i] = c->items[i].def;
-    c->active = -1;
-    c->active_seq = 0u;
-    for (unsigned s = 0; s < 2u; s++) {
-        uint32_t seq = 0u;
-        if (slot_valid(c, s, &seq) && (c->active < 0 || seq_newer(c, seq, c->active_seq))) {
-            load(c);
-            c->active = (int)s;
-            c->active_seq = seq;
-        }
-    }
+
+    abstore_t *a = &c->store;
+    *a = (abstore_t){ .io = c->io, .crc = c->crc, .base = c->base, .stride = c->stride,
+                      .len = (uint16_t)(c->count * c->width), .unit = 1u,
+                      .seq_bytes = c->seq_bytes, .magic = c->magic };
+    int none = abstore_init(a);
+    if (none < 0) return -1;
+    if (!none && !read_block(c)) none = abstore_fallback(a) || !read_block(c);
+    if (!none) load(c);
     return 0;
 }
 
@@ -109,27 +84,7 @@ int nvmcfg_set(nvmcfg_t *c, unsigned idx, int64_t value)
     }
     c->val[idx] = value;
 
-    unsigned target = (c->active == 0) ? 1u : 0u;
-    uint32_t seq = (c->active < 0) ? 1u : ((c->active_seq + 1u) & seq_mask(c));
-    uint32_t off = c->base + target * c->stride;
-    size_t body = body_len(c);
-    uint8_t *r = c->rec;
-    uint8_t zero = 0u;
-
-    if (c->io.invalidate != NULL) {
-        c->io.invalidate(c->io.ctx, off);                   /* invalidate the slot being overwritten */
-    } else {
-        c->io.write(c->io.ctx, off, &zero, 1u);
-    }
-    bytes_put_le(&r[1], seq, c->seq_bytes);
-    for (unsigned i = 0; i < c->count; i++) {
-        bytes_put_le(&r[1u + c->seq_bytes + i * c->width], (uint32_t)c->val[i], c->width);
-    }
-    bytes_put_le(&r[1u + body], crc16_calc(c->crc, &r[1], body), 2u);
-    c->io.write(c->io.ctx, off + 1u, &r[1], body + 2u);
-    c->io.write(c->io.ctx, off, &c->magic, 1u);              /* commit point */
-
-    c->active = (int)target;
-    c->active_seq = seq;
+    for (unsigned i = 0; i < c->count; i++) bytes_put_le(&c->rec[i * c->width], (uint32_t)c->val[i], c->width);
+    abstore_save(&c->store, c->rec);
     return 0;
 }
