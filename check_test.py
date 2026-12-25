@@ -408,6 +408,26 @@ def _():
     w.branch("A", {"src/app.c": app("A") + "int twice(int x) { return x < 8 ? x + x : 15; }\n"}); return w.check("A", "--move")
 
 
+# ---- 接真實開源專案時發現的：程式不在 src/
+def root_layout(code="　程式：*.c *.h"):                   # 把產品的程式放在最外層
+    w = World(products={"A": "done"}); w.main("lib", {"products.txt": f"A  ../A{code}\n  ack  要跑\n"})
+    w.main("A", {"src/app.c": None, "app.c": app("A") + "int twice(int x) { return 2 * x; }\n",
+                 "Makefile": APP_MK.replace("src/app.c", "app.c"), "tests/test_same.c": SAME})
+    w.pin("A"); w.commit("A", "pin"); return w
+
+@case("登記程式位置後，不在 src/ 的程式也能比對前後", STOP, "搬移前後輸出不同")
+def _(): w = root_layout(); w.branch("A", {"app.c": app("A") + "int twice(int x) { return x < 8 ? x + x : 15; }\n"}); return w.check("A", "--move")
+
+@case("登記程式位置後，沒改壞的搬移可以合併", OK, "輸出相同 9")
+def _(): w = root_layout(); w.branch("A", {"app.c": app("A") + "int twice(int x) { return x + x; }\n"}); return w.check("A", "--move")
+
+@case("沒登記程式位置，要說清楚比不出差別", HUMAN, "修改了 app.c，不在登記的程式位置")
+def _(): w = root_layout(""); w.branch("A", {"app.c": app("A") + "int twice(int x) { return x < 8 ? x + x : 15; }\n"}); return w.check("A", "--move")
+
+@case("改登記的程式位置要人核准", HUMAN, "移除了或改了 A")
+def _(): w = root_layout(); w.branch("lib", {"products.txt": "A  ../A　程式：*\n  ack  要跑\n"}); return w.check("lib")
+
+
 if __name__ == "__main__":
     from concurrent.futures import ThreadPoolExecutor
     pick = [c for c in CASES if len(sys.argv) < 2 or sys.argv[1] in c[0]]

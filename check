@@ -20,6 +20,12 @@ FREE = re.compile(r"(src|port|include|config|docs)/|modules/[^/]+/(?!tests/|bdd\
 ADD = re.compile(r"(tests|scenarios|modules/[^/]+/tests)/([^/]+\.c|[^/]+\.patch|adapter_[^/]+\.h)$")
 
 
+def freely(code=""):
+    """回傳判斷路徑能不能自由修改的函式。code 是產品登記的程式位置，例如「grbl/」或「*.c *.h」，* 不跨資料夾。"""
+    own = [re.compile(re.escape(p).replace(r"\*", "[^/]*") + ("" if p.endswith("/") else "$")) for p in code.split()]
+    return lambda path: bool(FREE.match(path)) or any(p.match(path) for p in own)
+
+
 def git(repo, *args):
     p = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True)
     if p.returncode:
@@ -49,14 +55,14 @@ def pin(repo, rev):                                     # 產品鎖定的共用�
     return m and m[1]
 
 
-def export(repo, code, exam, dst):
+def export(repo, code, exam, dst, free=freely()):
     """程式取自 code，考卷一律取自 exam，兩邊才能用同一份考卷比較。"""
     for rev, keep in ((code, True), (exam, False)):
         with tempfile.TemporaryDirectory() as tmp:
             tar = subprocess.run(["git", "-C", str(repo), "archive", rev], capture_output=True, check=True).stdout
             subprocess.run(["tar", "-x", "-C", tmp], input=tar, check=True)
             for f in files(repo, rev):
-                if bool(FREE.match(f)) == keep and Path(tmp, f).is_file():
+                if free(f) == keep and Path(tmp, f).is_file():
                     Path(dst, f).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(Path(tmp, f), Path(dst, f))
     return Path(dst)
@@ -93,15 +99,16 @@ class Check:
         self.n += 1
         return Path(self.tmp, str(self.n))
 
-    def exam(self, repo, old, new):
+    def exam(self, repo, old, new, free=freely()):
         """考卷只能增加。修改或刪除既有考卷要人核准。"""
         for line in git(repo, "diff", "--name-status", "--no-renames", old, new).splitlines():
             kind, path = line.split("\t")
-            if path == "shared" or FREE.match(path) or path == "products.txt" or (kind == "A" and ADD.match(path)):
+            if path == "shared" or free(path) or path == "products.txt" or (kind == "A" and ADD.match(path)):
                 continue
             if kind == "A" and re.match(r"modules/[^/]+/(tests|ports)/", path):
                 continue
-            self.ask.append(f"{'新增' if kind == 'A' else '刪除' if kind == 'D' else '修改'}了 {path}")
+            blind = "，不在登記的程式位置，前後都用新版，比不出差別" if kind == "M" and re.search(r"\.(c|h|cpp|hpp|s|S|ino)$", path) and not re.match(r"(tests|scenarios|vendor|modules)/", path) else ""
+            self.ask.append(f"{'新增' if kind == 'A' else '刪除' if kind == 'D' else '修改'}了 {path}{blind}")
 
     def judge(self, who, test, before, after, fresh, known):
         """before、after、放回錯誤三個目錄，跑同一個測試檔。fresh：新功能，沒有合併前。known：允許待修。"""
@@ -148,10 +155,10 @@ class Check:
             self.ask.append(f"{self.who}　{test}：放回錯誤也測不到，可能沒有真的用到共用模組")
         return bad
 
-    def product(self, who, repo, old, new, lib, lib_old, lib_new, marks, known):
+    def product(self, who, repo, old, new, lib, lib_old, lib_new, marks, known, free=freely()):
         self.who = who
-        before = export(repo, old, new, self.dir())
-        after = export(repo, new, new, self.dir())
+        before = export(repo, old, new, self.dir(), free)
+        after = export(repo, new, new, self.dir(), free)
         if lib_new:                                     # 第一次接入時，合併前也放同一版，測試才有共同的工具可用
             export(lib, lib_old or lib_new, lib_new, before / "shared")
             export(lib, lib_new, lib_new, after / "shared")
@@ -178,7 +185,7 @@ class Check:
 
 
 def registry(text):
-    """products.txt：產品一行（名稱、位置），底下縮排的是每個情境「要跑」或「不適用　理由」。"""
+    """products.txt：產品一行（名稱、位置，程式不在 src/ 的再加上「程式：位置」），底下縮排的是每個情境「要跑」或「不適用　理由」。"""
     out = {}
     for line in text.splitlines():
         w = line.split(None, 1)
@@ -187,7 +194,8 @@ def registry(text):
                 out[name][1][w[0]] = w[1].strip() if len(w) > 1 else ""
             else:
                 name = w[0]
-                out[name] = (w[1].strip(), {})
+                url, _, code = w[1].partition("程式：")
+                out[name] = (url.strip(), {}, code.strip())
     return out
 
 
@@ -195,13 +203,13 @@ def library(c, repo, old, new):
     c.exam(repo, old, new)
     was, now = registry(show(repo, old, "products.txt")), registry(show(repo, new, "products.txt"))
     names = [Path(f).stem for f in files(repo, new) if re.match(r"scenarios/[^/]+\.c$", f)]
-    for p, (url, marks) in now.items():
+    for p, (url, marks, _) in now.items():
         for s in names:
             if not marks.get(s, "").startswith(("要跑", "不適用")):
                 c.stop.append(f"products.txt：{p} 沒有標 {s} 要跑還是不適用")
-            elif marks[s].startswith("不適用") and was.get(p, ("", {}))[1].get(s) != marks[s]:
+            elif marks[s].startswith("不適用") and was.get(p, ("", {}, ""))[1].get(s) != marks[s]:
                 c.ask.append(f"products.txt：{p} 的 {s} 標成 {marks[s]}")
-    c.ask += [f"products.txt：移除了或改了 {p}" for p in was if p not in now or now[p][0] != was[p][0]]
+    c.ask += [f"products.txt：移除了或改了 {p}" for p in was if p not in now or now[p][::2] != was[p][::2]]
     if c.stop:
         return
     before, after = export(repo, old, new, c.dir()), export(repo, new, new, c.dir())
@@ -212,7 +220,7 @@ def library(c, repo, old, new):
             tested = " ".join(show(repo, old, f) for f in had if f.startswith(m[1] + "/tests/"))
             c.judge("共用庫", t, before, after, not any(f.startswith(m[1] + "/") for f in had)
                     or c.fresh(repo, new, m[1] + "/bdd.md", t, tested), False)
-    for p, (url, marks) in now.items():                 # 產品程式不變，只換共用庫
+    for p, (url, marks, _) in now.items():                 # 產品程式不變，只換共用庫
         src = url if "://" in url else str(Path(repo, url).resolve())
         clone = c.dir()
         git(".", "clone", "-q", src, str(clone))
@@ -223,10 +231,9 @@ def library(c, repo, old, new):
 
 
 def product(c, repo, old, new):
-    c.exam(repo, old, new)
     name = Path(git(repo, "config", "--default", str(repo), "remote.origin.url")).name.removesuffix(".git")
     lib, was, now = Path(repo, "shared"), pin(repo, old), pin(repo, new)
-    marks = {}
+    marks, free = {}, freely()
     if now:
         latest = main_of(lib)
         print(f"  共用庫 {(was or '沒有')[:7]} → {now[:7]}")
@@ -235,10 +242,12 @@ def product(c, repo, old, new):
         if was and not inside(lib, was, now):
             c.ask.append(f"共用庫從 {was[:7]} 退回 {now[:7]}")
         entry = registry(show(lib, now, "products.txt")).get(name)
+        free = freely(entry[2] if entry else "")
         marks = entry[1] if entry else c.ask.append(f"{name} 還沒登記在 products.txt") or {}
         if was != now:
             opened(c, lib, was or git(lib, "hash-object", "-t", "tree", "/dev/null"), now, latest)
-    c.product(name, repo, old, new, lib, was, now, marks, False)
+    c.exam(repo, old, new, free)
+    c.product(name, repo, old, new, lib, was, now, marks, False, free)
 
 
 def opened(c, lib, old, new, latest):
