@@ -1,3 +1,5 @@
 # 產品與位置，底下是每個情境「要跑」或「不適用　理由」
 fw-sensor-node  https://github.com/arikyang/fw-sensor-node
+  stale_idle_ack  要跑
 fw-product-b    https://github.com/arikyang/fw-product-b
+  stale_idle_ack  要跑
