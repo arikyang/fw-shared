@@ -2,7 +2,7 @@
 #define NVMCFG_H
 #include <stddef.h>
 #include <stdint.h>
-#include "crc16.h"
+#include "abstore.h"
 
 /*
  * Named configuration items kept in non-volatile memory, two slots (A/B).
@@ -11,9 +11,7 @@
  *   [1 .. seq_bytes]    sequence number, little endian
  *   next count*width    item values, little endian, two's complement
  *   last 2 bytes        CRC-16 over the sequence number and values, little endian
- * A save writes the slot that is not the newest valid one: the magic is cleared first, then
- * the rest of the record, then the magic. A power cut at any byte leaves either the old record
- * (still valid in the other slot) or the new one.
+ * Slots, power-cut safety and this layout come from abstore; this module adds names, ranges and defaults.
  */
 
 #define NVMCFG_MAX_REC 32u     /* largest record, in bytes */
@@ -32,16 +30,7 @@ typedef enum {
                         load: out-of-range values are loaded as the nearest bound. */
 } nvmcfg_policy_t;
 
-typedef struct {
-    void (*read)(void *ctx, uint32_t off, void *buf, size_t len);
-    void (*write)(void *ctx, uint32_t off, const void *buf, size_t len);   /* may lose power at any byte */
-    void *ctx;
-    /* Optional. Makes the slot at off invalid, before its rest is rewritten. NULL: write one
-     * zero byte at off. Use it where that cannot work, such as flash, where a 0 bit cannot be
-     * set back to 1 and the whole page must be erased. After it returns, the slot must not
-     * hold the magic value, and a power cut during it must leave the slot invalid. */
-    void (*invalidate)(void *ctx, uint32_t off);
-} nvmcfg_io_t;
+typedef abstore_io_t nvmcfg_io_t;
 
 typedef struct {
     /* set by the caller before nvmcfg_init() */
@@ -51,15 +40,14 @@ typedef struct {
     nvmcfg_io_t          io;
     uint32_t             base;      /* offset of slot 0 */
     uint32_t             stride;    /* offset of slot 1 from slot 0, at least the record length */
-    uint8_t              magic;     /* committed marker, nonzero */
+    uint8_t              magic;     /* committed marker, neither 0 nor 0xFF */
     uint8_t              width;     /* bytes per item in the record, 1..4 */
     uint8_t              seq_bytes; /* bytes per sequence number, 1..4 */
     const crc16_spec_t  *crc;       /* CRC over sequence and values */
     nvmcfg_policy_t      policy;
     /* internal state */
-    int                  active;    /* slot holding the newest valid record, -1 if none */
-    uint32_t             active_seq;
-    uint8_t              rec[NVMCFG_MAX_REC];
+    abstore_t            store;
+    uint8_t              rec[NVMCFG_MAX_REC];   /* the values, packed */
 } nvmcfg_t;
 
 /* Loads the newest valid record, or the defaults. Returns -1 if the layout is invalid. */
