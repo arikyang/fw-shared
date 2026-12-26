@@ -1,0 +1,11 @@
+--- a/modules/abstore/abstore.c
++++ b/modules/abstore/abstore.c
+@@ -130,7 +130,7 @@
+         ok = b == want[i];
+     }
+     if (ok) return 0;
+-    s->active = (int8_t)old;    /* seq too: after many failures it could otherwise wrap past the old block */
++    (void)old;
+     s->seq = old_seq;
+     return -1;
+ }

@@ -1,0 +1,11 @@
+--- a/modules/chanmap/chanmap.c
++++ b/modules/chanmap/chanmap.c
+@@ -113,7 +113,7 @@
+         for (unsigned ch = 0; ch < CHANMAP_N; ch++) used += m->ch[ch].on != 0;
+         while (used > m->cfg->min) {
+             unsigned worst = CHANMAP_N;
+-            unsigned worst_rate = base + m->cfg->bad;
++            unsigned worst_rate = m->cfg->bad;
+             for (unsigned ch = 0; ch < CHANMAP_N; ch++) {
+                 if (!m->ch[ch].on || m->ch[ch].n < m->cfg->min_n) continue;
+                 unsigned r = rate(m, ch);

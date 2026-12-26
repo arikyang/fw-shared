@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (bin / name).write_text(text)
         (bin / name).chmod(0o755)
     node = bin / "node"
-    base = dict(seconds=60, devices=[(node, {"ID": "7"}), (node, {}), (node, {})], links={(1, 0): 60, (1, 2): [(0, 60), (5, bsim.GONE)]})
+    base = dict(seconds=60, devices=[(node, {"ID": "7"}), (node, {}, ["-xo_drift=50e-6"]), (node, {})], links={(1, 0): 60, (1, 2): [(0, 60), (5, bsim.GONE)]})
 
     text = bsim.run(tmp / "a", noise=[(75, bsim.wifi(6, 50, 10, 40))], **base)
     phy, paths = (tmp / "a/phy.txt").read_text(), (tmp / "a/paths.txt").read_text()
@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("干擾到每一台", all(f"3 {i} : 75\n" in paths for i in range(3)), paths)
     expect("每一台用自己的資料夾，Flash 檔才不會共用", [str(tmp / f"a/dev{i}") in t for i, t in enumerate(text)] == [True] * 3, text)
     expect("環境變數只給那一台", "ID=7" in text[0] and "ID=7" not in text[1], text)
+
+    expect("模擬器參數只給那一台", ["-xo_drift=50e-6" in t for t in text] == [False, True, False], text)
 
     with cf.ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda d: bsim.run(tmp / d / "same", **base), "bc"))
