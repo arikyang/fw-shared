@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - name: 工具自己的測試
-        run: python3 check_test.py && python3 find_test.py && python3 hil/run_test.py && python3 review/run_test.py
+        run: python3 check_test.py && python3 find_test.py && python3 find_mark_test.py && python3 hil/run_test.py && python3 review/run_test.py
       - name: check
         env: {TITLE: "${{ github.event.pull_request.title }}"}
         run: |
