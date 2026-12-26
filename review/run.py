@@ -17,7 +17,7 @@
 需要 Codex CLI 0.177.1 以上，已登入，而且 PATH 找得到 node（用 nvm 裝的，由腳本呼叫時要自己加）。選填的環境變數：
   CODEX           codex 的路徑，預設 codex
   REVIEW_MODEL    預設 gpt-6.3-astra。指揮的 agent 就是 OpenAI 的模型時，改找別家的，不用這支
-  REVIEW_EFFORT   推理強度，預設 max
+  REVIEW_EFFORT   推理強度，預設 high
   REVIEW_TIMEOUT  最多等幾秒，預設 3600
 
 回答印在畫面上。結束碼：0 有審完，不代表沒有問題；90 沒有結果，原因會印出來。
@@ -82,7 +82,7 @@ def main():
     prompt = (TESTS if a.files[1:] else SPEC).format(spec=names[0], tests="、".join(f"「{n}」" for n in names[1:]))
     if a.only:
         prompt += f"\n這次只審改到的部分，以及受它影響的段落：{a.only}"
-    model, effort = os.environ.get("REVIEW_MODEL", "gpt-6.3-astra"), os.environ.get("REVIEW_EFFORT", "max")
+    model, effort = os.environ.get("REVIEW_MODEL", "gpt-6.3-astra"), os.environ.get("REVIEW_EFFORT", "high")
     with clean_dir() as tmp, tempfile.TemporaryDirectory(prefix="review-out-") as out:
         for f in a.files:
             shutil.copyfile(f, Path(tmp) / f.name)
@@ -90,7 +90,7 @@ def main():
         cmd = [codex, "exec", "-m", model, "--effort", effort, "-s", "read-only", "--skip-git-repo-check", "--ignore-user-config",
                "--ephemeral", "--no-subagents", "--web-search", "disabled", "--disable", "hooks", "--disable", "apps",
                "--disable", "plugins", "--json", "-C", tmp, "-o", str(answer), "-"]
-        print(f"{model}（{effort}）審查中，可能要十幾分鐘：{'、'.join(names)}", file=sys.stderr)
+        print(f"{model}（{effort}）審查中，可能要幾分鐘到十幾分鐘：{'、'.join(names)}", file=sys.stderr)
         try:
             p = subprocess.run(cmd, input=prompt + "\n" + RULES, capture_output=True, text=True, cwd=tmp,
                                timeout=float(os.environ.get("REVIEW_TIMEOUT", "3600")))
