@@ -54,7 +54,7 @@ def nrfjprog(*a):
     if p.returncode: die("nrfjprog 失敗：" + (p.stdout + p.stderr).strip().replace("\n", " ")[:140])
     return p.stdout
 
-if not SN or not os.environ.get("HIL_CC"): die("沒有設定 HIL_SN 或 HIL_CC，用法見 hil/run.py --help")
+if not SN or not os.environ.get("HIL_CC"): die(f"沒有設定 HIL_SN 或 HIL_CC，用法執行 python3 {sys.argv[0]} --help")
 
 port = next((p.device for p in serial.tools.list_ports.comports() if p.serial_number and p.serial_number.lstrip("0") == SN and
              ("MI_00" in p.hwid or p.location and p.location.endswith(".0"))), None) or os.environ.get("HIL_PORT")

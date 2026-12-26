@@ -88,7 +88,7 @@ HIL=1 make run T=測試檔
 HIL=1 CHECK_TIMEOUT=100 shared/check
 ```
 
-- 環境變數、支援的板子與注意事項：`hil/run.py --help`。
+- 環境變數、支援的板子與注意事項：產品裡執行 `python3 shared/hil/run.py --help`，共用庫裡是 `python3 hil/run.py --help`。
 - 產品要有 `vendor/hil.c`（實機的硬體介面），`Makefile` 要加上 `ifdef HIL` 那一段，可以參考 fw-product-b。沒有加的產品，設了 `HIL=1` 還是跑模擬。
 - 時間由測試推進，`sim_boot` 是真的重置晶片。重播測試的設定放在 RAM，避免磨壞 Flash。
 - 輸出不完整、當掉、逾時、連不到板子，都算沒有結果。CI 沒有板子，只跑模擬。

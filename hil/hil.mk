@@ -1,9 +1,9 @@
 # HIL=1 make run T=測試檔：同一個測試，編譯成 nRF52833 韌體，燒到板子上執行，再收回輸出與結束碼。
 # 用法、支援的板子與環境變數：python3 shared/hil/run.py --help
-ifndef HIL_PY
-$(error 沒有設定 HIL_PY，用法見 hil/run.py --help)
-endif
 H := $(dir $(lastword $(MAKEFILE_LIST)))
+ifndef HIL_PY
+$(error 沒有設定 HIL_PY，用法執行 python3 $(H)run.py --help)
+endif
 MODS := $(wildcard $(H)../modules/*)
 HSRC := $(wildcard src/*.c vendor/hil.c) $(foreach m,$(MODS),$(wildcard $(m)/*.c)) $(H)start.c $(H)sim.c
 HINC := $(addprefix -I,$(wildcard vendor include src tests) $(H) $(H)include $(H).. $(MODS))
