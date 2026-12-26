@@ -161,8 +161,8 @@ class World:
         self.git(repo, "checkout", "-q", "-B", "work", "main")
         self.write(repo, {**dict(files), **more})
 
-    def check(self, repo, *opt):
-        self.commit(repo, "work")
+    def check(self, repo, *opt, say="共用：測試用"):
+        self.commit(repo, f"work\n\n{say}")
         p = subprocess.run([str(CHECK), *opt], cwd=self.root / repo, capture_output=True, text=True, env=ENV)
         return p.returncode, p.stdout + p.stderr
 
@@ -426,6 +426,62 @@ def _(): w = root_layout(""); w.branch("A", {"app.c": app("A") + "int twice(int 
 
 @case("改登記的程式位置要人核准", HUMAN, "移除了或改了 A")
 def _(): w = root_layout(); w.branch("lib", {"products.txt": "A  ../A　程式：*\n  ack  要跑\n"}); return w.check("lib")
+
+
+# ---- 新增函式或程式檔要在 commit 訊息交代共用。之前試驗時，AI 沒查就自己重寫佇列和計時，check 卻放行
+FIND = {"find": 'print("全部共用模組：fifo")\n'}
+HALF = {"src/app.c": app("A") + "int half(int x)\n{\n    return x / 2;\n}\n"}
+
+def undeclared(files, *opt, say=""):
+    w = World(); w.main("lib", FIND); w.pin("A"); w.commit("A", "pin"); w.branch("A", files); return w.check("A", *opt, say=say)
+
+@case("新增函式沒交代共用，擋下並列出現有模組", STOP, "全部共用模組：fifo", r"新增了 1 個函式或程式檔（half）")
+def _(): return undeclared(HALF)
+
+@case("新增的函式放在新檔案，一樣擋下", STOP, "新增了 2 個函式或程式檔（half、src/half.c）")
+def _(): return undeclared({"src/half.c": "static inline int half(int x) { return x / 2; }\n"})
+
+@case("只定義格式的 .h 沒有函式，一樣擋下", STOP, "新增了 1 個函式或程式檔（src/msg.h）")
+def _(): return undeclared({"src/msg.h": "enum { MSG_ACK = 1 };\nstruct msg { unsigned char id, len; };\n"})
+
+@case("新增工具腳本，一樣擋下", STOP, "新增了 3 個函式或程式檔（burn、sim/run.py、sim/setup.sh）")
+def _(): return undeclared({"burn": "#!/bin/sh\necho\n", "sim/run.py": "print(1)\n", "sim/setup.sh": "echo\n",
+                            "LICENSE": "MIT\n", "docs/plan.md": "x\n", "tests/gen.py": "print(1)\n"})
+
+@case("只改既有腳本的內容，不用交代", HUMAN, "修改了 sim/run.py")
+def _():
+    w = World(); w.main("A", {"sim/run.py": "print(1)\n"}); w.branch("A", {"sim/run.py": "print(2)\n"}); return w.check("A", say="")
+
+@case("在既有檔案多加一個常數，不用交代", OK)
+def _(): return undeclared({"src/app.c": app("A") + "enum { MSG_ACK = 1 };\n"})
+
+@case("程式檔改名，不用交代", OK)
+def _():
+    fmt = "enum { MSG_ACK = 1 };\nstruct msg { unsigned char id, len; };\n"
+    w = World(); w.main("A", {"src/msg.h": fmt}); w.branch("A", {"src/msg.h": None, "src/packet.h": fmt}); return w.check("A", say="")
+
+@case("「共用：」後面是空的，或只是提到共用，不算交代", STOP, "新增了 1 個函式或程式檔")
+def _(): return undeclared(HALF, say="共用：\n升版共用庫：half\n可共用：half")
+
+@case("被擋下後，補一個空的 commit 就通過", OK)
+def _():
+    w = World(); w.branch("A", HALF)
+    assert w.check("A", say="")[0] == STOP
+    return w.check("A", say="共用：沒有現成的，列為候選")
+
+@case("只改既有函式的內容，不用交代", OK)
+def _(): return undeclared({"src/app.c": app("A").replace("last = 0;", "last = 0; last = 0;")})
+
+@case("把既有函式搬到另一個檔案，不用交代", OK)
+def _():
+    w = World(); w.main("A", {"src/app.c": app("A") + "int half(int x) { return x / 2; }\n"})
+    w.branch("A", {"src/app.c": app("A"), "src/half.h": "static inline int half(int x) { return x / 2; }\n"}); return w.check("A", say="")
+
+@case("只在測試裡新增函式，不用交代", OK)
+def _(): return undeclared({"tests/test_new.c": '#include "check.h"\nstatic int one(void) { return 1; }\nint main(void) { CHECK(one()); return 0; }\n'})
+
+@case("修 bug 時多了小函式，不用交代", OK, "修好 1")
+def _(): return undeclared({**NEW_API, "tests/test_half.patch": HALF_PATCH}, "--fix")
 
 
 if __name__ == "__main__":

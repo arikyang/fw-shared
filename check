@@ -5,6 +5,7 @@
   check           一般修改
   check --fix     修 bug，另外要求至少一項「合併前失敗、合併後通過」
   check --move    搬進共用庫，或改用共用的，另外要求隨機輸入的輸出（SAME）完全相同
+產品的一般修改如果新增了函式或程式檔（包含 .h 和 script），commit 訊息要有一行「共用：用了哪個模組，或為什麼不用」，沒寫就擋下並列出現有模組。
 
 結束碼：0 可以合併　1 擋下　2 沒有問題，但要人核准
 測試的約定：`make run T=測試檔` 建置並執行一個測試檔。每個判斷印一行「PASS 名稱」或「FAIL 名稱」，
@@ -18,6 +19,9 @@ LIMIT = int(os.environ.get("CHECK_TIMEOUT", "60"))      # 每個測試最多幾�
 FREE = re.compile(r"(src|port|include|config|docs)/|modules/[^/]+/(?!tests/|bdd\.md|ports/fake)|README\.md$")
 # 可以自由新增的考卷：測試、轉接，以及把錯誤放回去的 patch
 ADD = re.compile(r"(tests|scenarios|modules/[^/]+/tests)/([^/]+\.c|[^/]+\.patch|adapter_[^/]+\.h)$")
+
+CODE = re.compile(r"(?!(tests|scenarios|vendor|modules)/).*\.(c|h|cpp|hpp|s|S|ino)$")      # 產品的程式
+SCRIPT = re.compile(r"(?!(tests|scenarios|vendor|modules)/)(.*\.(py|sh|ps1|bat)|(.*/)?[^./]+)$")      # 工具腳本，沒有副檔名的還要看開頭是不是 #!
 
 
 def freely(code=""):
@@ -43,7 +47,7 @@ def main_of(repo):
 
 
 def show(repo, rev, path):
-    return subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
+    return subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True, errors="replace").stdout
 
 
 def files(repo, rev):
@@ -53,6 +57,16 @@ def files(repo, rev):
 def pin(repo, rev):                                     # 產品鎖定的共用庫版本
     m = re.match(r"160000 commit (\w+)", git(repo, "ls-tree", rev, "shared"))
     return m and m[1]
+
+
+def is_code(repo, rev, path):
+    return CODE.match(path) or SCRIPT.match(path) and ("." in Path(path).name or show(repo, rev, path).startswith("#!"))
+
+
+def functions(repo, rev, paths=None):
+    """產品程式裡全部函式的名稱。只看名稱，所以改函式內容、把函式搬到別的檔案，都不算新增。"""
+    code = "\n".join(show(repo, rev, f) for f in paths or files(repo, rev) if CODE.match(f))
+    return set(re.findall(r"^(?!static const|typedef)(?:[A-Za-z_][\w \t*&:]*?[ \t*&:])?(?!(?:if|for|while|switch)\()(\w+)\([^;{}]*\)\s*\{", code, re.M))
 
 
 def export(repo, code, exam, dst, free=freely()):
@@ -107,7 +121,7 @@ class Check:
                 continue
             if kind == "A" and re.match(r"modules/[^/]+/(tests|ports)/", path):
                 continue
-            blind = "，不在登記的程式位置，前後都用新版，比不出差別" if kind == "M" and re.search(r"\.(c|h|cpp|hpp|s|S|ino)$", path) and not re.match(r"(tests|scenarios|vendor|modules)/", path) else ""
+            blind = "，不在登記的程式位置，前後都用新版，比不出差別" if kind == "M" and CODE.match(path) else ""
             self.ask.append(f"{'新增' if kind == 'A' else '刪除' if kind == 'D' else '修改'}了 {path}{blind}")
 
     def judge(self, who, test, before, after, fresh, known):
@@ -246,8 +260,30 @@ def product(c, repo, old, new):
         marks = entry[1] if entry else c.ask.append(f"{name} 還沒登記在 products.txt") or {}
         if was != now:
             opened(c, lib, was or git(lib, "hash-object", "-t", "tree", "/dev/null"), now, latest)
+        if not (c.opt.fix or c.opt.move):
+            declared(c, repo, old, new, lib, latest)
     c.exam(repo, old, new, free)
     c.product(name, repo, old, new, lib, was, now, marks, False, free)
+
+
+def declared(c, repo, old, new, lib, latest):
+    """新增函式或程式檔就要交代共用。沒寫就擋下，並直接印出 find 的清單，沒有先查的人也一定看得到。"""
+    had = functions(repo, old)
+    added = sorted(functions(repo, new) - had)
+    # 只定義格式的 .h 沒有函式，所以也看新檔案。改檔名，或裝的是原有函式的，算搬移
+    added += [f for f in git(repo, "diff", "--name-only", "--diff-filter=A", "-M", old, new).splitlines()
+              if is_code(repo, new, f) and not functions(repo, new, [f]) & had]
+    if not added or re.search(r"^[ \t]*共用[：:][ \t]*\S", git(repo, "log", "--format=%B", f"{old}..{new}"), re.M):
+        return
+    # CI 只取出 check 這一個檔案，所以 find 也從共用庫的 main 拿
+    p = subprocess.run([sys.executable, "-"], input=show(lib, latest, "find"), cwd=repo, capture_output=True, text=True)
+    print((p.stdout + p.stderr).rstrip())
+    c.stop.append(f"新增了 {len(added)} 個函式或程式檔（{'、'.join(added[:5])}{'…' if len(added) > 5 else ''}），但 commit 訊息沒有「共用：」這一行\n"
+                  "    1. 看上面的模組清單，並讀相近模組的 shared/modules/<模組>/README.md。有合用的，就改用它，不要自己寫\n"
+                  "    2. 補一個 commit 寫明結果：git commit --allow-empty -m \"共用：……\"，例如\n"
+                  "       共用：用了 <模組>\n"
+                  "       共用：查過 <模組>，不適合，因為……\n"
+                  "       共用：沒有現成的，列為候選")
 
 
 def opened(c, lib, old, new, latest):
