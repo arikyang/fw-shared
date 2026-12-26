@@ -272,8 +272,8 @@ def declared(c, repo, old, new, lib, latest):
     c.stop.append(f"新增了 {len(added)} 個函式（{'、'.join(added[:5])}{'…' if len(added) > 5 else ''}），但 commit 訊息沒有「共用：」這一行\n"
                   "    1. 看上面的模組清單，並讀相近模組的 shared/modules/<模組>/README.md。有合用的，就改用它，不要自己寫\n"
                   "    2. 補一個 commit 寫明結果：git commit --allow-empty -m \"共用：……\"，例如\n"
-                  "       共用：用了 fifo、periodic\n"
-                  "       共用：查過 arq，不適合，因為要同時送多筆\n"
+                  "       共用：用了 <模組>\n"
+                  "       共用：查過 <模組>，不適合，因為……\n"
                   "       共用：沒有現成的，列為候選")
 
 
