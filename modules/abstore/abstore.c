@@ -113,3 +113,24 @@ void abstore_save(abstore_t *s, const void *buf)
     s->active = (int8_t)target;
     s->seq = seq;
 }
+
+int abstore_save_checked(abstore_t *s, const void *buf)
+{
+    int old = s->active;
+    const uint8_t *want = buf;
+    uint32_t old_seq = s->seq, seq, off;
+    int ok;
+
+    abstore_save(s, buf);
+    ok = slot_valid(s, s->active, &seq) && seq == s->seq;       /* a write that did nothing may leave an older block */
+    off = slot_off(s, s->active) + s->unit + s->seq_bytes;
+    for (size_t i = 0; ok && i < s->len; i++) {
+        uint8_t b;
+        s->io.read(s->io.ctx, off + (uint32_t)i, &b, 1u);
+        ok = b == want[i];
+    }
+    if (ok) return 0;
+    s->active = (int8_t)old;    /* seq too: after many failures it could otherwise wrap past the old block */
+    s->seq = old_seq;
+    return -1;
+}

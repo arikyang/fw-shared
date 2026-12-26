@@ -7,6 +7,7 @@
   text = bsim.run("build/run1", 60, [("gateway.exe", {}), ("node.exe", {"ID": "1"})],     # 跑 60 秒，第幾個就是第幾台
                   {(0, 1): [(0, 60), (20, 60), (20.000001, bsim.GONE), (30, bsim.GONE), (30.000001, 60)]},   # 20～30 秒收不到
                   noise=[(75, bsim.wifi(6, 50, 10, 40))])                                 # 10～40 秒有一台 Wi-Fi，占 50% 時間
+  裝置可以再加第三項，是只給那一台的模擬器參數，例如 ("node.exe", {}, ["-xo_drift=50e-6"])。
   text[1] 是第 1 台印出的內容。模擬沒有跑完、有一台提早結束或印出 ASSERT、FATAL、panic，就丟出 bsim.Failed。
 
 韌體要自己印出結果，再由腳本判斷。一定要另外確認故障真的發生了（例如真的有斷線），否則測試會白白通過。
@@ -21,12 +22,16 @@
 要在韌體處理的陷阱（NCS v3.4.3、SoftDevice Controller。升版後要重新確認）
 - 模擬卡死、時間不再前進：加上 bsim_time.c，原因寫在裡面。
 - L2CAP：對方一開始給 0 個 credit 時不要先送。Zephyr 會當成可以送，之後拿到 credit 也不會再繼續。等 tx.credits 大於 0 才送。
+- L2CAP：控制訊息的通道也不要只給 1 個 credit（預設值）。連線間隔長的時候，剛送完一則，下一則要等 credit 回來，
+  多花兩個以上的間隔。給 4 個左右。
+- L2CAP：通道還沒真的斷開就清掉它的結構再用一次，計時器串列會壞掉，過一陣子才在別的地方當掉。清掉之前先檢查，還在用就當場停下來。
 - L2CAP：不要靠 sent 通知來算還有幾包沒送完，斷線前後可能不會來，之後就再也不送了。改在 net_buf 被釋放時算。
 - L2CAP：自己的 connected 還沒來，對方的資料可能就先到了。先給 0 個 credit，connected 之後再給。
 - L2CAP：開通道的那一刻剛好斷線，Zephyr 會留下「等回覆」的計時器（rtx_work）。重用同一個通道前要先取消，否則之後會在別的地方當掉。
 - 控制器待送封包的額度是全部連線共用的。太少時，一條不通的連線就會占滿，其他連線跟著停。
   調大 CONFIG_BT_CTLR_SDC_TX_PACKET_COUNT，連線越多要越大（9 條時用 10）。
 - 同一台往上和往下的連線間隔相同時，時脈誤差會讓兩邊連續重疊好幾分鐘，吞吐大減。讓相鄰兩層的間隔差一點，例如 50 和 52.5 毫秒。
+  模擬裡每台的時脈預設完全一樣，看不到這個問題，要用 -xo_drift 給每台不同的誤差。
 - BLE 的 callback 在別的執行緒，只把事情放進佇列，由主迴圈處理。
 
 只在模擬中成立，不能代替實機的有：Coded PHY 的距離、真的吞吐與耗電、RAM 與堆疊用量、程式執行花掉的時間。
@@ -58,7 +63,7 @@ def burst(start, end):
 def run(out, seconds, devices, links, noise=(), seed=1, limit=3000):
     """跑一次，回傳每一台印出的內容。
 
-    devices：[(執行檔, 環境變數), ...]，第幾個就是第幾台。
+    devices：[(執行檔, 環境變數[, 模擬器參數]), ...]，第幾個就是第幾台。
     links：{(a, b): 衰減 dB，或 [(秒, dB), ...] 中間照直線變化}，雙向相同。沒列的聽不到對方。
     noise：[(到每一台的衰減 dB, wifi() 或 burst()), ...]。
     limit：真實時間最多等幾秒。每一台的輸出和 Flash 留在 out/dev編號/，每次開始前會清掉 out。
@@ -82,9 +87,9 @@ def run(out, seconds, devices, links, noise=(), seed=1, limit=3000):
     sim = f"-s={re.sub(r'[^A-Za-z0-9]', '_', out.name)}_{os.getpid()}_{time.time_ns()}"
     jobs = [("phy", bs / "bin", {}, ["./bs_2G4_phy_v1", sim, f"-D={n + len(noise)}", f"-sim_length={int(seconds * 1e6)}", "-nodump", "-defmodem=BLE_simple",
                                      "-channel=multiatt", "-argschannel", f"-file={out}/paths.txt", "-at=100"])]
-    for i, (exe, more) in enumerate(devices):
+    for i, (exe, more, *args) in enumerate(devices):
         (out / f"dev{i}").mkdir()
-        jobs.append((f"dev{i}", out / f"dev{i}", more, [Path(exe).resolve(), sim, f"-d={i}", f"-rs={seed * 1000 + i}"]))
+        jobs.append((f"dev{i}", out / f"dev{i}", more, [Path(exe).resolve(), sim, f"-d={i}", f"-rs={seed * 1000 + i}", *(args[0] if args else [])]))
     jobs += [(f"noise{i}", bs / "bin", {}, [f"./{c[0]}", sim, f"-d={i}", f"-rs={seed * 1000 + i}", *c[1:]]) for i, (_, c) in enumerate(noise, n)]
     ps, early, t0 = [], [], time.time()
     try:

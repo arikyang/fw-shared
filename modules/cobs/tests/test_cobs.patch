@@ -1,0 +1,11 @@
+--- a/modules/cobs/cobs.c
++++ b/modules/cobs/cobs.c
+@@ -39,7 +39,7 @@
+         return -1;
+     }
+     u->n = 0u;
+-    if (u->bad) { u->bad = 0u; return -1; }
++    if (u->bad) return -1;
+     while (in < n) {
+         uint8_t code = u->buf[in++];                    /* never 0: a 0x00 ends the frame and is not stored */
+         size_t run = (size_t)code - 1u;

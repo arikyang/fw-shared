@@ -48,6 +48,12 @@ void abstore_load(const abstore_t *s, void *buf);
 /* For a block the caller cannot accept: makes the other slot active. Returns 0, or 1 if that one is
  * not valid either. The next save is newer than the rejected block. Call at most once after init. */
 int  abstore_fallback(abstore_t *s);
+/* Does not notice a failed write: afterwards the block counts as saved. Use abstore_save_checked() when
+ * something else depends on it, such as telling another device that it was saved. */
 void abstore_save(abstore_t *s, const void *buf);
+/* abstore_save(), then reads the slot back. Returns 0, or -1 if the block did not get there: then the old
+ * block is active again and the next save does not touch it. Reports read errors only if read() then
+ * leaves something other than the block in the buffer. */
+int  abstore_save_checked(abstore_t *s, const void *buf);
 
 #endif
