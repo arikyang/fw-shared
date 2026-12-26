@@ -7,6 +7,7 @@ RUN = Path(__file__).resolve().parent / "run.py"
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
+if a == ["--version"] and os.environ["VER"] == "bad": sys.exit("env: node: No such file or directory")
 if a == ["--version"]: sys.exit(print("codex-cli " + os.environ["VER"]))
 log = os.environ["LOG"]
 json.dump({"args": a, "prompt": sys.stdin.read(), "files": sorted(os.listdir(".")), "cwd": os.getcwd()}, open(log, "w"))
@@ -61,6 +62,7 @@ for title, args, kw, why in [
     ("沒有回答", ["spec.md"], {"mode": "empty"}, "沒有回答"),
     ("做到一半中斷，不能當成審完", ["spec.md"], {"mode": "cut"}, "沒有結果"),
     ("Codex 太舊", ["spec.md"], {"ver": "0.170.0"}, "0.177.1"),
+    ("Codex 跑不起來，例如找不到 node", ["spec.md"], {"ver": "bad"}, "node: No such file"),
     ("沒有 Codex", ["spec.md"], {"CODEX": "/no/codex"}, "找不到"),
     ("找不到檔案", ["no.md"], {}, "找不到 no.md"),
     ("檔名重複", ["spec.md", "sub/spec.md"], {}, "檔名重複"),

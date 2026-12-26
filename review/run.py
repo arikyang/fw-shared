@@ -14,7 +14,7 @@
 只給它看指定的檔案。不要放已知的漏洞、模型或修改紀錄，否則它只是照抄答案。
 審完要逐條對照原文。成立的先問人再改規格，並補成測試；測試才會每次重跑。
 
-需要 Codex CLI 0.177.1 以上，已登入。選填的環境變數：
+需要 Codex CLI 0.177.1 以上，已登入，而且 PATH 找得到 node（用 nvm 裝的，由腳本呼叫時要自己加）。選填的環境變數：
   CODEX           codex 的路徑，預設 codex
   REVIEW_MODEL    預設 gpt-6.3-astra。指揮的 agent 就是 OpenAI 的模型時，改找別家的，不用這支
   REVIEW_EFFORT   推理強度，預設 max
@@ -69,9 +69,12 @@ def main():
 
     codex = os.environ.get("CODEX", "codex")
     try:
-        ver = subprocess.run([codex, "--version"], capture_output=True, text=True).stdout
+        v = subprocess.run([codex, "--version"], capture_output=True, text=True)
     except OSError:
         die(f"找不到 {codex}，安裝 Codex CLI 或設定 CODEX")
+    if v.returncode:
+        die(f"{codex} 執行失敗：{v.stderr.strip()[-300:]}")
+    ver = v.stdout
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver)
     if not m or tuple(map(int, m.groups())) < (0, 177, 1):
         die(f"Codex 版本是「{ver.strip()}」，需要 0.177.1 以上")
