@@ -428,20 +428,31 @@ def _(): w = root_layout(""); w.branch("A", {"app.c": app("A") + "int twice(int 
 def _(): w = root_layout(); w.branch("lib", {"products.txt": "A  ../A　程式：*\n  ack  要跑\n"}); return w.check("lib")
 
 
-# ---- 新增函式要在 commit 訊息交代共用。之前試驗時，AI 沒查就自己重寫佇列和計時，check 卻放行
+# ---- 新增函式或程式檔要在 commit 訊息交代共用。之前試驗時，AI 沒查就自己重寫佇列和計時，check 卻放行
 FIND = {"find": 'print("全部共用模組：fifo")\n'}
 HALF = {"src/app.c": app("A") + "int half(int x)\n{\n    return x / 2;\n}\n"}
 
 def undeclared(files, *opt, say=""):
     w = World(); w.main("lib", FIND); w.pin("A"); w.commit("A", "pin"); w.branch("A", files); return w.check("A", *opt, say=say)
 
-@case("新增函式沒交代共用，擋下並列出現有模組", STOP, "全部共用模組：fifo", r"新增了 1 個函式（half）")
+@case("新增函式沒交代共用，擋下並列出現有模組", STOP, "全部共用模組：fifo", r"新增了 1 個函式或程式檔（half）")
 def _(): return undeclared(HALF)
 
-@case("新增的函式放在新檔案，一樣擋下", STOP, "新增了 1 個函式（half）")
+@case("新增的函式放在新檔案，一樣擋下", STOP, "新增了 2 個函式或程式檔（half、src/half.c）")
 def _(): return undeclared({"src/half.c": "static inline int half(int x) { return x / 2; }\n"})
 
-@case("「共用：」後面是空的，或只是提到共用，不算交代", STOP, "新增了 1 個函式")
+@case("只定義格式的 .h 沒有函式，一樣擋下", STOP, "新增了 1 個函式或程式檔（src/msg.h）")
+def _(): return undeclared({"src/msg.h": "enum { MSG_ACK = 1 };\nstruct msg { unsigned char id, len; };\n"})
+
+@case("在既有檔案多加一個常數，不用交代", OK)
+def _(): return undeclared({"src/app.c": app("A") + "enum { MSG_ACK = 1 };\n"})
+
+@case("程式檔改名，不用交代", OK)
+def _():
+    fmt = "enum { MSG_ACK = 1 };\nstruct msg { unsigned char id, len; };\n"
+    w = World(); w.main("A", {"src/msg.h": fmt}); w.branch("A", {"src/msg.h": None, "src/packet.h": fmt}); return w.check("A", say="")
+
+@case("「共用：」後面是空的，或只是提到共用，不算交代", STOP, "新增了 1 個函式或程式檔")
 def _(): return undeclared(HALF, say="共用：\n升版共用庫：half\n可共用：half")
 
 @case("被擋下後，補一個空的 commit 就通過", OK)
