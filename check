@@ -5,7 +5,7 @@
   check           一般修改
   check --fix     修 bug，另外要求至少一項「合併前失敗、合併後通過」
   check --move    搬進共用庫，或改用共用的，另外要求隨機輸入的輸出（SAME）完全相同
-產品的一般修改如果新增了函式或程式檔（包含 .h），commit 訊息要有一行「共用：用了哪個模組，或為什麼不用」，沒寫就擋下並列出現有模組。
+產品的一般修改如果新增了函式或程式檔（包含 .h 和 script），commit 訊息要有一行「共用：用了哪個模組，或為什麼不用」，沒寫就擋下並列出現有模組。
 
 結束碼：0 可以合併　1 擋下　2 沒有問題，但要人核准
 測試的約定：`make run T=測試檔` 建置並執行一個測試檔。每個判斷印一行「PASS 名稱」或「FAIL 名稱」，
@@ -21,6 +21,7 @@ FREE = re.compile(r"(src|port|include|config|docs)/|modules/[^/]+/(?!tests/|bdd\
 ADD = re.compile(r"(tests|scenarios|modules/[^/]+/tests)/([^/]+\.c|[^/]+\.patch|adapter_[^/]+\.h)$")
 
 CODE = re.compile(r"(?!(tests|scenarios|vendor|modules)/).*\.(c|h|cpp|hpp|s|S|ino)$")      # 產品的程式
+SCRIPT = re.compile(r"(?!(tests|scenarios|vendor|modules)/)(.*\.(py|sh|ps1|bat)|(.*/)?[^./]+)$")      # 工具腳本，沒有副檔名的還要看開頭是不是 #!
 
 
 def freely(code=""):
@@ -46,7 +47,7 @@ def main_of(repo):
 
 
 def show(repo, rev, path):
-    return subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
+    return subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{path}"], capture_output=True, text=True, errors="replace").stdout
 
 
 def files(repo, rev):
@@ -56,6 +57,10 @@ def files(repo, rev):
 def pin(repo, rev):                                     # 產品鎖定的共用庫版本
     m = re.match(r"160000 commit (\w+)", git(repo, "ls-tree", rev, "shared"))
     return m and m[1]
+
+
+def is_code(repo, rev, path):
+    return CODE.match(path) or SCRIPT.match(path) and ("." in Path(path).name or show(repo, rev, path).startswith("#!"))
 
 
 def functions(repo, rev, paths=None):
@@ -267,7 +272,7 @@ def declared(c, repo, old, new, lib, latest):
     added = sorted(functions(repo, new) - had)
     # 只定義格式的 .h 沒有函式，所以也看新檔案。改檔名，或裝的是原有函式的，算搬移
     added += [f for f in git(repo, "diff", "--name-only", "--diff-filter=A", "-M", old, new).splitlines()
-              if CODE.match(f) and not functions(repo, new, [f]) & had]
+              if is_code(repo, new, f) and not functions(repo, new, [f]) & had]
     if not added or re.search(r"^[ \t]*共用[：:][ \t]*\S", git(repo, "log", "--format=%B", f"{old}..{new}"), re.M):
         return
     # CI 只取出 check 這一個檔案，所以 find 也從共用庫的 main 拿

@@ -444,6 +444,14 @@ def _(): return undeclared({"src/half.c": "static inline int half(int x) { retur
 @case("只定義格式的 .h 沒有函式，一樣擋下", STOP, "新增了 1 個函式或程式檔（src/msg.h）")
 def _(): return undeclared({"src/msg.h": "enum { MSG_ACK = 1 };\nstruct msg { unsigned char id, len; };\n"})
 
+@case("新增工具腳本，一樣擋下", STOP, "新增了 3 個函式或程式檔（burn、sim/run.py、sim/setup.sh）")
+def _(): return undeclared({"burn": "#!/bin/sh\necho\n", "sim/run.py": "print(1)\n", "sim/setup.sh": "echo\n",
+                            "LICENSE": "MIT\n", "docs/plan.md": "x\n", "tests/gen.py": "print(1)\n"})
+
+@case("只改既有腳本的內容，不用交代", HUMAN, "修改了 sim/run.py")
+def _():
+    w = World(); w.main("A", {"sim/run.py": "print(1)\n"}); w.branch("A", {"sim/run.py": "print(2)\n"}); return w.check("A", say="")
+
 @case("在既有檔案多加一個常數，不用交代", OK)
 def _(): return undeclared({"src/app.c": app("A") + "enum { MSG_ACK = 1 };\n"})
 
