@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -297,8 +297,6 @@
+         if (rd(s, slot_off(s, victim, k), b, slot_len(s))) return NORLOG_IO;
+         uint32_t off = slot_off(s, dest, copied);
+         if (write_checked(s, off, b, slot_len(s))) return NORLOG_IO;
+-        uint8_t check[NORLOG_SLOT_MAX];         /* the victim is retired next: do not trust the driver */
+-        if (rd(s, off, check, slot_len(s)) || memcmp(b, check, slot_len(s))) return NORLOG_IO;
+         s->tab[dest].live |= (uint32_t)1u << copied;
+         uint32_t seq = seq_of(s, b + 8);
+         if (!s->tab[dest].min_seq || seq < s->tab[dest].min_seq) s->tab[dest].min_seq = seq;

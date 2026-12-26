@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -294,7 +294,7 @@
+     s->tab[dest].used = PENDING_MOVE;
+     for (unsigned k = 0; k < s->slots; k++) {
+         if (!(s->tab[victim].live & ((uint32_t)1u << k))) continue;
+-        if (rd(s, slot_off(s, victim, k), b, slot_len(s))) return NORLOG_IO;
++        if (rd(s, slot_off(s, victim, k), b, slot_len(s))) continue;
+         uint32_t off = slot_off(s, dest, copied);
+         if (write_checked(s, off, b, slot_len(s))) return NORLOG_IO;
+         uint8_t check[NORLOG_SLOT_MAX];         /* the victim is retired next: do not trust the driver */

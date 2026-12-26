@@ -24,3 +24,5 @@ jobs:
           { echo '```'; cat "$RUNNER_TEMP/out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # 2 是沒有問題但要人核准，由分支保護要求核准
           [ "$code" = 0 ] || [ "$code" = 2 ]
+      - name: BabbleSim 啟動工具的測試
+        run: python3 bsim/run_test.py

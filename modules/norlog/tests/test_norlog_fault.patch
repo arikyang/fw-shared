@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -158,7 +158,7 @@
+ static int open_sector(norlog_t *s, unsigned i, uint16_t victim, uint16_t vgen)
+ {
+     uint32_t gen = s->gen + 1u;
+-    if (erase_checked(s, i)) return NORLOG_IO;
++    (void)erase_checked(s, i);
+     if (header_write(s, i, gen, s->next_seq, s->cursor, victim, vgen)) return NORLOG_IO;
+     memset(&s->tab[i], 0, sizeof s->tab[i]);
+     s->tab[i].valid = 1; s->head = (uint16_t)i; s->gen = gen;

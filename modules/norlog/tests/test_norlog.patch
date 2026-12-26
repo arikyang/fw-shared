@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -141,7 +141,7 @@
+     unsigned pick = s->n;
+     for (unsigned i = 0; i < s->n; i++) if (!s->tab[i].valid) {
+         uint32_t g = s->tab[i].max_seq;
+-        if (pick == s->n || g < oldest) { pick = i; oldest = g; }
++        if (pick == s->n || g > oldest) { pick = i; oldest = g; }
+     }
+     if (pick == s->n) return NORLOG_FULL;
+     *out = pick;

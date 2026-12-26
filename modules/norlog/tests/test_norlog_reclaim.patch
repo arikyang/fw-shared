@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -269,7 +269,7 @@
+     uint32_t oldest_gen = UINT32_MAX;
+     for (unsigned i = 0; i < s->n; i++) {
+         norlog_sector_t *t = &s->tab[i];
+-        if (!t->valid || t->max_seq == high) continue;
++        if (!t->valid || t->max_seq == high || i == s->head) continue;
+         unsigned n = 0;
+         uint32_t bits = t->live;
+         while (bits) { n += bits & 1u; bits >>= 1; }

@@ -1,0 +1,10 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -340,7 +340,6 @@
+         if (scan_sector(s, i, &max_seq, &max_src)) return NORLOG_IO;
+     }
+     s->gen = best_gen;
+-    if (recover_migration(s)) return NORLOG_IO;
+     s->next_seq = max_seq >= checkpoint ? max_seq + 1u : checkpoint;
+     if (!s->next_seq) s->next_seq = 1;
+     s->cursor = max_seq >= checkpoint ? max_src : checkpoint_src;
