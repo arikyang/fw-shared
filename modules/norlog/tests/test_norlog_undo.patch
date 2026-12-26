@@ -1,0 +1,13 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -383,10 +383,6 @@
+     memcpy(b + 8, rec, s->cfg.rec_len);
+     bytes_put_le(b, crc(b + 4, 4u + s->cfg.rec_len), 2);
+     if (write_checked(s, slot_off(s, i, k), b, slot_len(s))) {
+-        s->tab[i].used = PENDING_APPEND;
+-        /* min_seq holds the slot to void until recover_pending rescans */
+-        s->tab[i].min_seq = k;
+-        (void)recover_pending(s);
+         return NORLOG_IO;
+     }
+     s->tab[i].live |= (uint32_t)1u << k; s->tab[i].used++;

@@ -1,0 +1,11 @@
+--- a/modules/rto/rto.h
++++ b/modules/rto/rto.h
+@@ -22,7 +22,7 @@
+ 
+ static inline uint32_t rto_get(const rto_t *r, uint32_t min, uint32_t max)
+ {
+-    uint64_t t = (uint64_t)r->avg + r->avg / 2u;
++    uint64_t t = r->avg ? min : 0;
+     return t < min ? min : t > max ? max : (uint32_t)t;
+ }
+ 

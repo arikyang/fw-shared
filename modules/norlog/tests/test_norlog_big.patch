@@ -1,0 +1,12 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -399,8 +399,7 @@
+ {
+     uint32_t best = 0; uint8_t b[NORLOG_SLOT_MAX];
+     for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid &&
+-        s->tab[i].live && s->tab[i].max_seq >= from &&
+-        (!best || s->tab[i].min_seq < best)) {
++        s->tab[i].live) {
+         uint32_t bits = s->tab[i].live;
+         for (unsigned k = 0; k < s->slots; k++) if (bits & ((uint32_t)1u << k)) {
+             uint32_t q;

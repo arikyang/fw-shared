@@ -1,0 +1,11 @@
+--- a/modules/rset/rset.c
++++ b/modules/rset/rset.c
+@@ -37,7 +37,7 @@
+     }
+     tmp[n++] = (range_t){ from, to };
+     while (i < s->n) tmp[n++] = s->r[i++];
+-    if (n > RSET_MAX) n = RSET_MAX;
++    if (n > RSET_MAX) { n = RSET_MAX; tmp[n - 1u].to = tmp[n].to; }
+     s->n = n;
+     for (i = 0; i < n; i++) s->r[i] = tmp[i];
+ }
