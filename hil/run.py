@@ -1,8 +1,32 @@
-"""編譯成 build/t.elf、燒錄、收回輸出、核對後照實回傳結束碼。核對不過一律不算結果。在 Windows 的 Python 執行。"""
+#!/usr/bin/env python3
+"""共用工具：把測試燒到實機（PCA10100 開發板，nRF52833）執行，再收回結果
+
+用法，在產品或共用庫的 repo 裡，從 WSL 執行：
+
+  HIL=1 make run T=測試檔                    跑一個測試
+  HIL=1 CHECK_TIMEOUT=100 shared/check      整套檢查改在實機上跑（共用庫裡是 ./check）
+
+支援的硬體：只有 nRF52833，J-Link 燒錄，序列埠 TX 在 P0.06。晶片不對會停下來，不會燒。
+不適合：其他晶片、DFU、真的斷電、無線、即時的時序與中斷。
+注意：會覆寫板子上的程式，並用到最後兩頁 Flash。產品的 repo 要有 vendor/hil.c，沒有的話 HIL=1 還是跑模擬。
+
+環境變數（用 WSLENV=HIL_PY:HIL_CC:HIL_SN 傳給 Windows）：
+  HIL_PY       Windows 的 python，要有 pyserial
+  HIL_CC       arm-none-eabi-gcc 的 Windows 路徑
+  HIL_SN       J-Link 序號，燒哪一塊板子由它決定
+  HIL_PORT     選填，找不到序列埠時自己指定
+  HIL_TIMEOUT  選填，等幾秒，預設 55
+Windows 要裝 nrfjprog。暫存目錄要放在 Linux 端。
+
+結束碼：測試自己的結束碼；90 表示沒有結果（原因會印出來），不能當成通過或失敗。
+"""
 import os, re, struct, subprocess, sys, time
+if {"-h", "--help"} & set(sys.argv[1:]) or len(sys.argv) < 3:       # 不需要 pyserial 也看得到
+    sys.exit(print(__doc__))
 import serial, serial.tools.list_ports
+PART = "00052833"                                   # FICR INFO.PART，這份啟動程式只能用在這顆
 elf, ident = "build/t.elf", sys.argv[1]
-SN = os.environ["HIL_SN"]
+SN = os.environ.get("HIL_SN", "")
 LIMIT = float(os.environ.get("HIL_TIMEOUT", "55"))
 
 def die(why):
@@ -28,6 +52,9 @@ def to_hex(path):                                   # ELF 的 LOAD 區段轉成 
 def nrfjprog(*a):
     p = subprocess.run(["nrfjprog", "-s", SN, "-f", "NRF52", *a], capture_output=True, text=True, timeout=40, errors="replace")
     if p.returncode: die("nrfjprog 失敗：" + (p.stdout + p.stderr).strip().replace("\n", " ")[:140])
+    return p.stdout
+
+if not SN or not os.environ.get("HIL_CC"): die(f"沒有設定 HIL_SN 或 HIL_CC，用法執行 python3 {sys.argv[0]} --help")
 
 port = next((p.device for p in serial.tools.list_ports.comports() if p.serial_number and p.serial_number.lstrip("0") == SN and
              ("MI_00" in p.hwid or p.location and p.location.endswith(".0"))), None) or os.environ.get("HIL_PORT")
@@ -35,6 +62,8 @@ if not port: die("找不到板子的序列埠")
 p = subprocess.run([os.environ["HIL_CC"], *sys.argv[2:], "-o", elf], capture_output=True, text=True, errors="replace")
 if p.returncode: die(p.stdout + p.stderr)
 if p.stderr.strip(): print(p.stderr, file=sys.stderr)
+part = re.search(r"0x10000100: *([0-9A-Fa-f]{8})", nrfjprog("--memrd", "0x10000100", "--n", "4"))
+if not part or part[1] != PART: die(f"晶片不對：這支工具只支援 nRF52833，讀到 {part[1].lstrip('0') if part else '不明'}。沒有燒錄")
 nrfjprog("--program", to_hex(elf), "--sectorerase", "--verify")
 with serial.Serial(port, 1000000, timeout=0.05) as s:
     try: s.set_buffer_size(rx_size=1 << 20)

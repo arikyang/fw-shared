@@ -1,7 +1,9 @@
 # HIL=1 make run T=測試檔：同一個測試，編譯成 nRF52833 韌體，燒到板子上執行，再收回輸出與結束碼。
-# 需要環境變數 HIL_PY（Windows 的 python，要有 pyserial）、HIL_CC（arm-none-eabi-gcc 的 Windows 路徑）、HIL_SN（J-Link 序號），
-# 並用 WSLENV=HIL_PY:HIL_CC:HIL_SN 傳給 Windows。暫存目錄要放在 Linux 端
+# 用法、支援的板子與環境變數：python3 shared/hil/run.py --help
 H := $(dir $(lastword $(MAKEFILE_LIST)))
+ifndef HIL_PY
+$(error 沒有設定 HIL_PY，用法執行 python3 $(H)run.py --help)
+endif
 MODS := $(wildcard $(H)../modules/*)
 HSRC := $(wildcard src/*.c vendor/hil.c) $(foreach m,$(MODS),$(wildcard $(m)/*.c)) $(H)start.c $(H)sim.c
 HINC := $(addprefix -I,$(wildcard vendor include src tests) $(H) $(H)include $(H).. $(MODS))

@@ -83,6 +83,11 @@ with tempfile.TemporaryDirectory() as tmp:
         expect(f"{want}　←　{sentence}", code == 0 and want in near, f"找到 {near}")
     code, out = find(a)
     expect("不給關鍵字，列出全部模組", code == 0 and all(f"    {m}　" in out for m in names), out)
+    write(lib, {"hil/run.py": '#!/usr/bin/env python3\n"""共用工具：燒到開發板\n\n用法……"""\n', "hil/other.py": "x = '共用工具：不是在開頭的一行'\n",
+                "flash.sh": "#!/bin/sh\n# 共用工具：更新韌體\n"})
+    for query in ([], ["藍牙配對"]):
+        code, out = find(a, *query)
+        expect(f"每次都列出共用工具：{query}", "    hil/run.py　燒到開發板\n" in out and "    flash.sh　更新韌體\n" in out and "other.py" not in out, out)
     code, out = find(a, "藍牙配對")
     expect("查不到時，全部模組還是會列出來，並提醒換說法", "沒有比對到" in out and all(re.search(rf"[ ■]{m}　", out) for m in names), out)
     code, out = find(a, "moving average")

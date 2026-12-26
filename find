@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """寫程式之前先查，有沒有現成的可以用。在共用庫或產品的 repo 裡執行：
 
-  find                      列出全部共用模組
+  find                      列出全部共用模組與共用工具
   find 重送 ack timeout     另外找出相近的模組，以及其他產品裡相近的程式
 
 查的一律是共用庫與各產品最新的 main，不是這個產品鎖定的版本。
@@ -36,6 +36,16 @@ def checkout(repo, dst):
 def field(readme, name):
     m = re.search(rf"^- \*\*{name}\*\*\s*(.+)$", readme, re.M)
     return m[1].strip() if m else ""
+
+
+def tools(lib):
+    """腳本開頭寫一行「共用工具：用途」就會列出來。用法寫在腳本裡。"""
+    for f in sorted(lib.rglob("*")):
+        at = f.relative_to(lib)
+        if f.is_file() and f.suffix in ("", ".py", ".sh") and at.parts[0] not in ("modules", "scenarios"):
+            m = re.search(r'^(?:# *|""")?共用工具：(.+)$', "\n".join(f.read_text(errors="replace").splitlines()[:20]), re.M)
+            if m:
+                yield at, m[1].strip()
 
 
 def functions(code):
@@ -95,6 +105,8 @@ def main(query):
         for m in modules:
             if m not in near:
                 print(f"    {m}　{field(readme[m], '做什麼') or '（README 沒有寫做什麼）'}")
+        for i, (at, what) in enumerate(tools(tmp / "lib")):
+            print(("" if i else "■ 共用工具。用法執行 shared/<工具> --help\n") + f"    {at}　{what}")
         if query:
             print("■ 其他產品裡相近的程式。用途相同就先搬進共用庫再用，不要照抄")
             for k in code:
