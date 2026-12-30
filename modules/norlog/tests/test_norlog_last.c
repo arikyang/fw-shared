@@ -11,6 +11,8 @@ static int right(void)
     return norlog_last(&m.ns, got) == m.next - 1 && !memcmp(got, want, MODEL_LEN);
 }
 
+static int no_rd(void *c, uint32_t off, void *b, size_t n) { (void)c; (void)off; (void)b; (void)n; return -1; }
+
 int main(void)
 {
     int ok = 1, dead = 1, boot = 1;
@@ -24,7 +26,7 @@ int main(void)
     }
     CHECK_AS(ok, "每次存完都讀得到"); CHECK_AS(dead, "刪掉以後也讀得到"); CHECK_AS(boot, "重開後也讀得到");
     CHECK(model_diff(&m) == 0 && f.misuse == 0);
-    f.fail_read = f.reads + 1;
+    f.nor.read = no_rd;
     uint8_t b[NORLOG_REC_MAX];
     CHECK_AS(norlog_last(&m.ns, b) == 0, "讀不到：說沒有");
     nor_sim_free(&f);
