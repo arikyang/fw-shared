@@ -26,9 +26,18 @@
  * - Any read, write or erase may report failure, and a write that failed may have written some or all of the bytes.
  *   It counts as good if it reads back the same. A failed slot is overwritten with 0. If that fails too, it is
  *   remembered, and appends return NORLOG_IO until it succeeds. A read failure at boot is NORLOG_IO, never "no data".
+ * - A sector that cannot be erased or written is avoided until the next boot, which finds out again. It is neither free nor
+ *   reclaimed. If it was the head and the failed slot cannot be voided, the slot must read back with a bad crc before writing
+ *   continues in another sector; if it cannot be read, or reads as a good record, keep returning NORLOG_IO. What it holds can
+ *   still be read. Deleting there only counts in RAM, so deleted records may come back after a reboot. A sector is also given
+ *   up when NORLOG_STRIKES deletes in a row have failed; until then norlog_delete returns NORLOG_IO.
+ * - Before only one free sector is left, that one is erased to make sure it works. If it still fails later, when it is needed for
+ *   copying, appends return NORLOG_FULL until some sector has nothing live.
+ * - Avoided sectors are tried again when no good one is left, so a chip that failed for a moment is not lost.
  * - Boot does not erase unused sectors (thousands take minutes). Find and delete use the RAM summary first.
  */
 #define NORLOG_SECTOR    4096u
+#define NORLOG_STRIKES   6u
 #define NORLOG_HDR       24u
 #define NORLOG_SLOTS_MAX 24u
 #define NORLOG_REC_MAX   248u
@@ -54,6 +63,7 @@ typedef struct {
     uint32_t live  : 24;            /* bitmap of slots to keep */
     uint32_t used  : 5;             /* slots used up, torn ones included */
     uint32_t valid : 1;             /* header is valid */
+    uint32_t bad   : 1;             /* cannot be erased or written, avoided until the next boot */
 } norlog_sector_t;
 
 typedef struct {
@@ -68,6 +78,10 @@ typedef struct {
     uint32_t         next_seq;      /* starts at 1, continues after a reboot even if everything was deleted */
     uint32_t         cursor;        /* caller data, see norlog_append */
     uint32_t         live;          /* records to keep */
+    uint32_t         lost;          /* see norlog_lost */
+    uint16_t         strikes;       /* deletes that failed in a row */
+    uint16_t         spare;         /* 1 + the free sector known to erase, 0 for none */
+    uint16_t         scrub;         /* sector norlog_scrub looks at next */
 } norlog_t;
 
 enum { NORLOG_OK = 0, NORLOG_FULL = 1, NORLOG_IO = -1 };
@@ -90,5 +104,12 @@ int      norlog_delete(norlog_t *s, uint32_t from, uint32_t to);
 
 /* How many more records fit, at least. Never too high; never 0 when everything is deleted. */
 uint32_t norlog_room(const norlog_t *s);
+
+/* Checks the records of one sector per call, round and round. A record that reads back damaged twice in a row is given up: it is
+ * deleted and counted in norlog_lost. Call it now and then, so that damage is noticed. NORLOG_IO: could not read, try again. */
+int      norlog_scrub(norlog_t *s);
+/* Since boot: records given up, and sectors avoided. Anything but 0 means the chip is failing. */
+uint32_t norlog_lost(const norlog_t *s);
+unsigned norlog_bad(const norlog_t *s);
 
 #endif
