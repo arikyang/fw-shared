@@ -53,16 +53,7 @@ static int blank(const uint8_t *p, size_t n)
 
 static int erase_checked(norlog_t *s, unsigned i)
 {
-    uint8_t b[NORLOG_SLOT_MAX];
-    uint32_t off = sector_off(s, i);
-    if (!s->nor->erase(s->nor->ctx, off)) return NORLOG_OK;
-    for (uint32_t pos = 0; pos < NORLOG_SECTOR;) {
-        size_t n = NORLOG_SECTOR - pos < sizeof b ? NORLOG_SECTOR - pos : sizeof b;
-        if (rd(s, off + pos, b, n)) return NORLOG_IO;
-        if (!blank(b, n)) return NORLOG_IO;
-        pos += (uint32_t)n;
-    }
-    return NORLOG_OK;
+    return s->nor->erase(s->nor->ctx, sector_off(s, i)) ? NORLOG_IO : NORLOG_OK;
 }
 
 static int header_read(const norlog_t *s, unsigned i, uint8_t h[NORLOG_HDR])
@@ -98,6 +89,11 @@ static int slot_read(const norlog_t *s, unsigned i, unsigned k, uint8_t b[NORLOG
     return 1;
 }
 
+static int slot_crc_good(const norlog_t *s, const uint8_t *b)
+{
+    return bytes_get_le(b, 2) == crc(b + 4, 4u + s->cfg.rec_len);
+}
+
 static int slot_seq_read(const norlog_t *s, unsigned i, unsigned k, uint32_t *seq)
 {
     uint8_t b[4];
@@ -131,7 +127,7 @@ static int scan_sector(norlog_t *s, unsigned i, uint32_t *max_seq, uint32_t *max
 static unsigned free_count(const norlog_t *s)
 {
     unsigned n = 0;
-    for (unsigned i = 0; i < s->n; i++) n += !s->tab[i].valid;
+    for (unsigned i = 0; i < s->n; i++) n += !s->tab[i].valid && !s->tab[i].bad;
     return n;
 }
 
@@ -139,7 +135,9 @@ static int choose_free(const norlog_t *s, unsigned *out)
 {
     uint32_t oldest = UINT32_MAX;
     unsigned pick = s->n;
-    for (unsigned i = 0; i < s->n; i++) if (!s->tab[i].valid) {
+    unsigned free = free_count(s);
+    for (unsigned i = 0; i < s->n; i++) if (!s->tab[i].valid && !s->tab[i].bad &&
+        !(free > 1u && s->spare == i + 1u)) {
         uint32_t g = s->tab[i].max_seq;
         if (pick == s->n || g < oldest) { pick = i; oldest = g; }
     }
@@ -155,83 +153,254 @@ static uint32_t highest_seq(const norlog_t *s)
     return hi;
 }
 
+static unsigned bit_count(uint32_t bits)
+{
+    unsigned n = 0;
+    while (bits) { n += bits & 1u; bits >>= 1; }
+    return n;
+}
+
+static void recompute_live(norlog_t *s)
+{
+    s->live = 0;
+    for (unsigned i = 0; i < s->n; i++) s->live += bit_count(s->tab[i].live);
+}
+
+static void mark_bad(norlog_t *s, unsigned i)
+{
+    s->tab[i].bad = 1;
+    if (s->spare == i + 1u) s->spare = 0;
+    if (s->head == i) s->head = 0xffffu;
+}
+
+static int retry_bad_free(norlog_t *s)
+{
+    int found = 0;
+    for (unsigned i = 0; i < s->n; i++) if (!s->tab[i].valid && s->tab[i].bad) {
+        s->tab[i].bad = 0;
+        found = 1;
+    }
+    if (found && (!s->spare || s->spare > s->n ||
+        s->tab[s->spare - 1u].valid || s->tab[s->spare - 1u].bad)) s->spare = 0;
+    return found;
+}
+
+static int retry_bad_empty(norlog_t *s);
+
+static int retry_bad_head(norlog_t *s)
+{
+    unsigned pick = s->n;
+    if (s->head != 0xffffu || free_count(s) > 1u) return 0;
+    for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid && s->tab[i].bad &&
+        s->tab[i].used < s->slots) {
+        uint8_t h[NORLOG_HDR];
+        if (header_read(s, i, h)) return -1;
+        if (bytes_get_le(h + 4, 4) == s->gen) pick = i;
+    }
+    if (pick == s->n) return 0;
+    s->tab[pick].bad = 0;
+    s->head = (uint16_t)pick;
+    return 1;
+}
+
+static int prepare_spare(norlog_t *s)
+{
+    unsigned free = free_count(s), pick = s->n;
+    if (s->spare && s->spare <= s->n && !s->tab[s->spare - 1u].valid &&
+        !s->tab[s->spare - 1u].bad) return NORLOG_OK;
+    s->spare = 0;
+    if (!free || free > 2u) return NORLOG_OK;
+    for (unsigned i = 0; i < s->n; i++) if (!s->tab[i].valid && !s->tab[i].bad) { pick = i; break; }
+    if (pick == s->n) return NORLOG_FULL;
+    if (erase_checked(s, pick)) {
+        mark_bad(s, pick);
+        return NORLOG_IO;
+    }
+    s->spare = (uint16_t)(pick + 1u);
+    return NORLOG_OK;
+}
+
 static int open_sector(norlog_t *s, unsigned i, uint16_t victim, uint16_t vgen)
 {
-    uint32_t gen = s->gen + 1u;
-    if (erase_checked(s, i)) return NORLOG_IO;
-    if (header_write(s, i, gen, s->next_seq, s->cursor, victim, vgen)) return NORLOG_IO;
+    uint32_t gen;
+    if (erase_checked(s, i)) { mark_bad(s, i); return NORLOG_IO; }
+    gen = s->gen + 1u;
+    s->gen = gen;                 /* even an abandoned header must not reuse this generation */
+    if (header_write(s, i, gen, s->next_seq, s->cursor, victim, vgen)) {
+        mark_bad(s, i);
+        return NORLOG_IO;
+    }
     memset(&s->tab[i], 0, sizeof s->tab[i]);
     s->tab[i].valid = 1; s->head = (uint16_t)i; s->gen = gen;
+    if (s->spare == i + 1u) s->spare = 0;
     return NORLOG_OK;
+}
+
+static int open_free(norlog_t *s, uint16_t victim, uint16_t vgen, int allow_last)
+{
+    int retried_free = 0, retried_empty = 0, failed = 0;
+    for (;;) {
+        unsigned free = free_count(s), i;
+        if (!allow_last && free == 2u) {
+            (void)prepare_spare(s);
+            free = free_count(s);
+        }
+        if (!free) {
+            if (!retried_free && retry_bad_free(s)) { retried_free = 1; continue; }
+            if (!retried_empty && retry_bad_empty(s)) { retried_empty = 1; continue; }
+            return failed ? NORLOG_IO : NORLOG_FULL;
+        }
+        if (!allow_last && free <= 1u) return failed ? NORLOG_IO : NORLOG_FULL;
+        if (choose_free(s, &i)) return failed ? NORLOG_IO : NORLOG_FULL;
+        if (!open_sector(s, i, victim, vgen)) {
+            if (free_count(s) == 1u) (void)prepare_spare(s);
+            return NORLOG_OK;
+        }
+        failed = 1;
+    }
 }
 
 static int set_dead(norlog_t *s, unsigned i, unsigned k)
 {
     uint8_t zero = 0;
-    if (wr(s, slot_off(s, i, k) + 2, &zero, 1)) return NORLOG_IO;
+    if (s->tab[i].bad) {
+        s->tab[i].live &= ~((uint32_t)1u << k);
+        if (s->live) s->live--;
+        return NORLOG_OK;
+    }
+    if (wr(s, slot_off(s, i, k) + 2, &zero, 1)) {
+        uint8_t check;
+        if (rd(s, slot_off(s, i, k) + 2, &check, 1) || check != 0) return NORLOG_IO;
+    }
     s->tab[i].live &= ~((uint32_t)1u << k);
     if (s->live) s->live--;
     return NORLOG_OK;
 }
 
-static int invalidate(norlog_t *s, unsigned i)
+static int invalidate(norlog_t *s, unsigned i, int *write_failed)
 {
     uint8_t zero[4] = {0, 0, 0, 0};
     uint8_t h[NORLOG_HDR];
+    if (write_failed) *write_failed = 0;
     if (header_read(s, i, h)) return NORLOG_IO;
     uint32_t gen = bytes_get_le(h + 4, 4);
-    if (write_checked(s, sector_off(s, i), zero, sizeof zero)) return NORLOG_IO;
+    if (wr(s, sector_off(s, i), zero, sizeof zero)) {
+        uint8_t check[sizeof zero];
+        if (rd(s, sector_off(s, i), check, sizeof check)) return NORLOG_IO;
+        if (memcmp(check, zero, sizeof check)) {
+            if (write_failed) *write_failed = 1;
+            mark_bad(s, i);
+            return NORLOG_IO;
+        }
+    }
     s->tab[i].valid = 0; s->tab[i].live = 0;
     s->tab[i].min_seq = 0; s->tab[i].max_seq = gen; s->tab[i].used = 0;
+    if (s->spare == i + 1u) s->spare = 0;
     if (s->head == i) s->head = 0xffffu;
     return NORLOG_OK;
+}
+
+static void forget_sector(norlog_t *s, unsigned i)
+{
+    s->tab[i].valid = 0;
+    s->tab[i].live = 0;
+    s->tab[i].min_seq = 0;
+    s->tab[i].max_seq = 0;
+    s->tab[i].used = 0;
+}
+
+static int retry_bad_empty(norlog_t *s)
+{
+    uint32_t high = highest_seq(s);
+    for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid && s->tab[i].bad &&
+        !s->tab[i].live && (!high || s->tab[i].max_seq != high)) {
+        if (invalidate(s, i, 0)) continue;
+        s->tab[i].bad = 0;
+        return 1;
+    }
+    return 0;
 }
 
 static int restore_head(norlog_t *s)
 {
     uint16_t head = 0xffffu;
     uint32_t newest = 0;
+    uint32_t max_gen = s->gen;
     for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid) {
         uint8_t h[NORLOG_HDR];
         if (header_read(s, i, h)) return NORLOG_IO;
         uint32_t gen = bytes_get_le(h + 4, 4);
-        if (head == 0xffffu || gen >= newest) {
+        if (gen > max_gen) max_gen = gen;
+        if (!s->tab[i].bad && (head == 0xffffu || gen >= newest)) {
             head = (uint16_t)i;
             newest = gen;
         }
     }
     s->head = head;
-    s->gen = newest;
+    s->gen = max_gen;
     return NORLOG_OK;
 }
 
 static int refresh_sector(norlog_t *s, unsigned i)
 {
     uint32_t max_seq = 0, max_src = 0;
-    return scan_sector(s, i, &max_seq, &max_src);
+    norlog_sector_t saved = s->tab[i];
+    if (scan_sector(s, i, &max_seq, &max_src)) {
+        s->tab[i] = saved;
+        return NORLOG_IO;
+    }
+    if (saved.bad) s->tab[i].live &= saved.live;
+    return NORLOG_OK;
+}
+
+static int bad_copy_pins(const norlog_t *s, unsigned victim, uint32_t gen)
+{
+    for (unsigned i = 0; i < s->n; i++) if (s->tab[i].bad) {
+        uint8_t h[NORLOG_HDR];
+        if (header_read(s, i, h)) return -1;
+        if (header_valid(s, h) && bytes_get_le(h + 16, 2) == victim + 1u &&
+            (uint16_t)bytes_get_le(h + 20, 2) == (uint16_t)gen) return 1;
+    }
+    return 0;
 }
 
 static int recover_migration(norlog_t *s)
 {
-    if (s->head == 0xffffu) return NORLOG_OK;
-    int pending = s->tab[s->head].used == PENDING_MOVE;
-    uint8_t h[NORLOG_HDR];
-    if (header_read(s, s->head, h)) return NORLOG_IO;
-    uint16_t victim = (uint16_t)bytes_get_le(h + 16, 2);
-    if (!victim || victim > s->n) return pending ? refresh_sector(s, s->head) : NORLOG_OK;
-    unsigned vi = victim - 1u;
-    if (!s->tab[vi].valid) return pending ? refresh_sector(s, s->head) : NORLOG_OK;
-    uint8_t vh[NORLOG_HDR];
-    if (header_read(s, vi, vh)) return NORLOG_IO;
-    if (!header_valid(s, vh) ||
-        (uint16_t)bytes_get_le(vh + 4, 4) != (uint16_t)bytes_get_le(h + 20, 2)) {
-        s->tab[vi].valid = 0;
-        s->tab[vi].live = 0;
-        return pending ? refresh_sector(s, s->head) : NORLOG_OK;
+    for (unsigned dest = 0; dest < s->n; dest++) if (s->tab[dest].valid) {
+        int pending = dest == s->head && s->tab[dest].used == PENDING_MOVE;
+        uint8_t h[NORLOG_HDR];
+        if (header_read(s, dest, h)) return NORLOG_IO;
+        uint16_t victim = (uint16_t)bytes_get_le(h + 16, 2);
+        if (!victim || victim > s->n) {
+            if (pending && refresh_sector(s, dest)) return NORLOG_IO;
+            continue;
+        }
+        unsigned vi = victim - 1u;
+        if (!s->tab[vi].valid) {
+            if (pending && refresh_sector(s, dest)) return NORLOG_IO;
+            continue;
+        }
+        uint8_t vh[NORLOG_HDR];
+        if (header_read(s, vi, vh)) return NORLOG_IO;
+        if (!header_valid(s, vh)) {
+            forget_sector(s, vi);
+            if (pending && refresh_sector(s, dest)) return NORLOG_IO;
+            continue;
+        }
+        if ((uint16_t)bytes_get_le(vh + 4, 4) != (uint16_t)bytes_get_le(h + 20, 2)) {
+            if (pending && refresh_sector(s, dest)) return NORLOG_IO;
+            continue;
+        }
+
+        int write_failed = 0;
+        if (invalidate(s, dest, &write_failed)) {
+            if (!write_failed) return NORLOG_IO;
+            /* The source is still complete. Keep it, and ignore the failed copy. */
+            forget_sector(s, dest);
+        }
     }
-    unsigned dest = s->head;
-    if (invalidate(s, dest)) return NORLOG_IO;
     if (restore_head(s)) return NORLOG_IO;
+    recompute_live(s);
     return NORLOG_OK;
 }
 
@@ -244,73 +413,130 @@ static int recover_pending(norlog_t *s)
 
     unsigned k = t->min_seq;
     if (k >= s->slots) return NORLOG_IO;
+    unsigned i = s->head;
     uint8_t zero[NORLOG_SLOT_MAX] = {0};
-    if (write_checked(s, slot_off(s, s->head, k), zero, slot_len(s))) return NORLOG_IO;
+    uint8_t check[NORLOG_SLOT_MAX];
+    int wrc = wr(s, slot_off(s, i, k), zero, slot_len(s));
+    if (wrc && rd(s, slot_off(s, i, k), check, slot_len(s))) return NORLOG_IO;
+    if (wrc && memcmp(zero, check, slot_len(s))) {
+        if (slot_crc_good(s, check)) return NORLOG_IO;
+        if (refresh_sector(s, i)) return NORLOG_IO;
+        mark_bad(s, i);
+        recompute_live(s);
+        return NORLOG_OK;
+    }
 
-    norlog_sector_t saved = *t;
-    uint32_t max_seq = 0, max_src = 0;
-    if (scan_sector(s, s->head, &max_seq, &max_src)) {
-        *t = saved;
-        return NORLOG_IO;
-    }
-    s->live = 0;
-    for (unsigned i = 0; i < s->n; i++) {
-        uint32_t bits = s->tab[i].live;
-        while (bits) { s->live += bits & 1u; bits >>= 1; }
-    }
+    if (refresh_sector(s, i)) return NORLOG_IO;
+    recompute_live(s);
     return NORLOG_OK;
 }
 
 static int compact(norlog_t *s)
 {
-    unsigned victim = s->n, dest = s->n;
-    uint32_t high = highest_seq(s);
-    unsigned best = s->slots + 1u;
-    uint32_t oldest_gen = UINT32_MAX;
-    for (unsigned i = 0; i < s->n; i++) {
-        norlog_sector_t *t = &s->tab[i];
-        if (!t->valid || t->max_seq == high) continue;
-        unsigned n = 0;
-        uint32_t bits = t->live;
-        while (bits) { n += bits & 1u; bits >>= 1; }
-        if (n == s->slots) continue;
-        uint8_t h[NORLOG_HDR];
-        if (header_read(s, i, h)) return NORLOG_IO;
-        uint32_t gen = bytes_get_le(h + 4, 4);
-        if (n < best || (n == best && gen < oldest_gen)) {
-            best = n; oldest_gen = gen; victim = i;
+    int reclaimed_empty = 0;
+    for (;;) {
+        unsigned victim = s->n, dest = s->n;
+        uint32_t high = highest_seq(s);
+        unsigned best = s->slots + 1u;
+        uint32_t oldest_gen = UINT32_MAX;
+        for (unsigned i = 0; i < s->n; i++) {
+            norlog_sector_t *t = &s->tab[i];
+            if (!t->valid || t->bad || (high && t->max_seq == high)) continue;
+            unsigned n = bit_count(t->live);
+            if (n == s->slots) continue;
+            uint8_t h[NORLOG_HDR];
+            if (header_read(s, i, h)) return NORLOG_IO;
+            uint32_t gen = bytes_get_le(h + 4, 4);
+            int pinned = bad_copy_pins(s, i, gen);
+            if (pinned < 0) return NORLOG_IO;
+            if (pinned) continue;
+            if (n < best || (n == best && gen < oldest_gen)) {
+                best = n; oldest_gen = gen; victim = i;
+            }
         }
-    }
-    if (victim == s->n) return NORLOG_FULL;
-    if (best == 0) return invalidate(s, victim);
-    if (choose_free(s, &dest)) return NORLOG_FULL;
-    uint8_t vh[NORLOG_HDR];
-    if (header_read(s, victim, vh)) return NORLOG_IO;
-    uint16_t vgen = (uint16_t)bytes_get_le(vh + 4, 4);
-    int rc = open_sector(s, dest, (uint16_t)(victim + 1u), vgen);
-    if (rc) return rc;
-    uint8_t b[NORLOG_SLOT_MAX];
-    uint32_t copied = 0;
-    s->tab[dest].used = PENDING_MOVE;
-    for (unsigned k = 0; k < s->slots; k++) {
-        if (!(s->tab[victim].live & ((uint32_t)1u << k))) continue;
-        if (rd(s, slot_off(s, victim, k), b, slot_len(s))) return NORLOG_IO;
-        uint32_t off = slot_off(s, dest, copied);
-        if (write_checked(s, off, b, slot_len(s))) return NORLOG_IO;
-        uint8_t check[NORLOG_SLOT_MAX];         /* the victim is retired next: do not trust the driver */
-        if (rd(s, off, check, slot_len(s)) || memcmp(b, check, slot_len(s))) return NORLOG_IO;
-        s->tab[dest].live |= (uint32_t)1u << copied;
-        uint32_t seq = seq_of(s, b + 8);
-        if (!s->tab[dest].min_seq || seq < s->tab[dest].min_seq) s->tab[dest].min_seq = seq;
-        if (seq > s->tab[dest].max_seq) s->tab[dest].max_seq = seq;
-        copied++;
-    }
-    s->tab[dest].used = copied;
-    if (invalidate(s, victim)) {
+        if (victim == s->n) return reclaimed_empty ? NORLOG_OK : NORLOG_FULL;
+        if (best == 0) {
+            unsigned free_before = free_count(s);
+            if (!invalidate(s, victim, 0)) {
+                reclaimed_empty = 1;
+                if (!free_before) continue;
+                return NORLOG_OK;
+            }
+            if (!s->tab[victim].bad) return NORLOG_IO;
+            continue;
+        }
+        uint8_t vh[NORLOG_HDR];
+        if (header_read(s, victim, vh)) return NORLOG_IO;
+        uint16_t vgen = (uint16_t)bytes_get_le(vh + 4, 4);
+        if (free_count(s) == 1u && prepare_spare(s)) {
+            /* A failed reserve may be transient; open_free will retry avoided empties if needed. */
+        }
+        if (open_free(s, (uint16_t)(victim + 1u), vgen, 1)) return NORLOG_FULL;
+        dest = s->head;
+        uint8_t b[NORLOG_SLOT_MAX];
+        uint32_t copied = 0;
         s->tab[dest].used = PENDING_MOVE;
-        return NORLOG_IO;
+        for (unsigned k = 0; k < s->slots; k++) {
+            if (!(s->tab[victim].live & ((uint32_t)1u << k))) continue;
+            if (rd(s, slot_off(s, victim, k), b, slot_len(s))) return NORLOG_IO;
+            uint32_t off = slot_off(s, dest, copied);
+            uint8_t check[NORLOG_SLOT_MAX];
+            int wrc = wr(s, off, b, slot_len(s));
+            if (rd(s, off, check, slot_len(s))) return NORLOG_IO;
+            if (memcmp(b, check, slot_len(s))) {
+                if (wrc) {
+                    mark_bad(s, dest);
+                    forget_sector(s, dest);
+                    if (restore_head(s)) return NORLOG_IO;
+                    recompute_live(s);
+                }
+                return NORLOG_IO;
+            }
+            s->tab[dest].live |= (uint32_t)1u << copied;
+            uint32_t seq = seq_of(s, b + 8);
+            if (!s->tab[dest].min_seq || seq < s->tab[dest].min_seq) s->tab[dest].min_seq = seq;
+            if (seq > s->tab[dest].max_seq) s->tab[dest].max_seq = seq;
+            copied++;
+        }
+        s->tab[dest].used = copied;
+        if (invalidate(s, victim, 0)) {
+            if (!s->tab[victim].bad) {
+                s->tab[dest].used = PENDING_MOVE;
+                return NORLOG_IO;
+            }
+            uint8_t check[NORLOG_HDR];
+            if (header_read(s, victim, check)) {
+                s->tab[dest].used = PENDING_MOVE;
+                return NORLOG_IO;
+            }
+            int same_victim = header_valid(s, check) &&
+                (uint16_t)bytes_get_le(check + 4, 4) == vgen;
+            if (!same_victim) {
+                if (header_valid(s, check)) {
+                    if (refresh_sector(s, victim)) {
+                        s->tab[dest].used = PENDING_MOVE;
+                        return NORLOG_IO;
+                    }
+                } else {
+                    forget_sector(s, victim);
+                }
+                s->tab[dest].used = copied;
+                recompute_live(s);
+                return NORLOG_OK;
+            }
+            int write_failed = 0;
+            if (invalidate(s, dest, &write_failed)) {
+                if (!write_failed) return NORLOG_IO;
+                forget_sector(s, dest);
+                if (restore_head(s)) return NORLOG_IO;
+                recompute_live(s);
+                continue;
+            }
+            continue;
+        }
+        if (free_count(s) == 1u) (void)prepare_spare(s);
+        return NORLOG_OK;
     }
-    return NORLOG_OK;
 }
 
 int norlog_init(norlog_t *s, const nor_t *nor, const norlog_cfg_t *cfg, uint32_t base, uint16_t sectors, norlog_sector_t *tab)
@@ -350,9 +576,7 @@ int norlog_init(norlog_t *s, const nor_t *nor, const norlog_cfg_t *cfg, uint32_t
         while (bits) { s->live += bits & 1u; bits >>= 1; }
     }
     if (s->head == 0xffffu && free_count(s)) {
-        unsigned i;
-        if (choose_free(s, &i)) return NORLOG_IO;
-        return open_sector(s, i, 0xffffu, 0xffffu);
+        return open_free(s, 0xffffu, 0xffffu, 1);
     }
     return NORLOG_OK;
 }
@@ -361,18 +585,35 @@ int norlog_append(norlog_t *s, const uint8_t *rec, uint32_t cursor)
 {
     if (!s || !rec || seq_of(s, rec) != s->next_seq) return NORLOG_IO;
     if (recover_pending(s)) return NORLOG_IO;
-    if (s->head == 0xffffu) return NORLOG_FULL;
-    if (s->tab[s->head].used == s->slots) {
-        if (free_count(s) > 1u) {
-            unsigned i;
-            if (choose_free(s, &i) || open_sector(s, i, 0xffffu, 0xffffu)) return NORLOG_IO;
-        } else {
-            int rc = compact(s);
+    if (s->head != 0xffffu && (!s->tab[s->head].valid || s->tab[s->head].bad)) s->head = 0xffffu;
+    if (s->head == 0xffffu || s->tab[s->head].used >= s->slots) {
+        int rc = NORLOG_FULL;
+        if (free_count(s) > 1u) rc = open_free(s, 0xffffu, 0xffffu, 0);
+        if (rc) {
+            rc = compact(s);
+            if (rc == NORLOG_FULL && free_count(s) > 1u &&
+                !open_free(s, 0xffffu, 0xffffu, 0)) rc = NORLOG_OK;
+            if (rc == NORLOG_FULL) {
+                if (norlog_bad(s)) {
+                    int retry = retry_bad_free(s);
+                    if (retry_bad_empty(s)) retry = 1;
+                    if (retry) {
+                        if (free_count(s) > 1u &&
+                            !open_free(s, 0xffffu, 0xffffu, 0)) rc = NORLOG_OK;
+                        else rc = NORLOG_FULL;
+                        if (rc == NORLOG_FULL) rc = compact(s);
+                    }
+                }
+            }
+            if (rc == NORLOG_FULL) {
+                int retry = retry_bad_head(s);
+                if (retry < 0) return NORLOG_IO;
+                if (retry) rc = NORLOG_OK;
+            }
             if (rc) return rc;
-            if (s->head == 0xffffu || s->tab[s->head].used == s->slots) {
-                unsigned i;
-                if (choose_free(s, &i)) return NORLOG_FULL;
-                if (open_sector(s, i, 0xffffu, 0xffffu)) return NORLOG_IO;
+            if (s->head == 0xffffu || s->tab[s->head].bad || s->tab[s->head].used >= s->slots) {
+                rc = open_free(s, 0xffffu, 0xffffu, 1);
+                if (rc) return rc;
             }
         }
     }
@@ -431,7 +672,17 @@ int norlog_delete(norlog_t *s, uint32_t from, uint32_t to)
             uint32_t src, verified;
             int rc = slot_read(s, i, k, b, &src, &verified);
             if (rc < 0) return NORLOG_IO;
-            if (rc == 1 && verified == q && set_dead(s, i, k)) return NORLOG_IO;
+            if (rc == 1 && verified == q) {
+                if (set_dead(s, i, k)) {
+                    if (++s->strikes < NORLOG_STRIKES) return NORLOG_IO;
+                    mark_bad(s, i);
+                    s->tab[i].live &= ~((uint32_t)1u << k);
+                    if (s->live) s->live--;
+                    s->strikes = 0;
+                } else {
+                    s->strikes = 0;
+                }
+            }
         }
     }
     return NORLOG_OK;
@@ -442,16 +693,83 @@ uint32_t norlog_room(const norlog_t *s)
     if (s->head != 0xffffu && s->tab[s->head].used >= PENDING_APPEND) return 0;
     uint32_t room = 0, high = highest_seq(s);
     unsigned free = free_count(s);
-    if (!free) {
-        return s->head == 0xffffu ? 0u : (uint32_t)s->slots - s->tab[s->head].used;
-    }
-    for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid) {
+    unsigned bad = norlog_bad(s);
+    for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid && !s->tab[i].bad) {
         const norlog_sector_t *t = &s->tab[i];
-        unsigned live = 0; uint32_t bits = t->live;
-        while (bits) { live += bits & 1u; bits >>= 1; }
-        room += s->slots - t->used;
-        if (t->max_seq != high && live < s->slots) room += t->used - live;
+        unsigned live = bit_count(t->live);
+        int newest = high && t->max_seq == high;
+        uint8_t h[NORLOG_HDR];
+        if (bad && !newest && i != s->head) {
+            int pinned;
+            if (header_read(s, i, h)) continue;
+            pinned = bad_copy_pins(s, i, bytes_get_le(h + 4, 4));
+            if (pinned) continue;
+        }
+        if (free) {
+            if (i == s->head && t->used < s->slots) room += s->slots - t->used;
+            if (!newest && live < s->slots) room += (unsigned)s->slots - live - (i == s->head ? (unsigned)s->slots - t->used : 0u);
+        } else {
+            if (i == s->head && newest && t->used < s->slots) room += s->slots - t->used;
+            if (!newest && !live) room += s->slots;
+        }
     }
     if (free > 1u) room += (free - 1u) * s->slots;
     return room;
+}
+
+uint32_t norlog_last(const norlog_t *s, uint8_t *rec)
+{
+    uint32_t high = highest_seq(s);
+    if (!high) return 0;
+    uint8_t b[NORLOG_SLOT_MAX];
+    for (unsigned i = 0; i < s->n; i++) if (s->tab[i].valid && s->tab[i].max_seq == high) {
+        unsigned used = s->tab[i].used < s->slots ? s->tab[i].used : s->slots;
+        for (unsigned k = 0; k < used; k++) {
+            uint32_t src = 0, seq = 0;
+            int rc = slot_read(s, i, k, b, &src, &seq);
+            if (rc < 0) return 0;
+            if (rc == 1 && seq == high) {
+                if (rec) memcpy(rec, b + 8, s->cfg.rec_len);
+                return high;
+            }
+        }
+    }
+    return 0;
+}
+
+int norlog_scrub(norlog_t *s)
+{
+    if (!s || !s->n) return NORLOG_IO;
+    unsigned i = s->scrub % s->n;
+    if (i == s->head && s->tab[i].used >= PENDING_APPEND) return NORLOG_IO;
+    unsigned used = s->tab[i].used < s->slots ? s->tab[i].used : s->slots;
+    uint8_t b[NORLOG_SLOT_MAX];
+    for (unsigned k = 0; k < used; k++) if (s->tab[i].live & ((uint32_t)1u << k)) {
+        uint32_t src = 0, seq = 0;
+        int rc = slot_read(s, i, k, b, &src, &seq);
+        if (rc < 0) return NORLOG_IO;
+        if (rc == 1) continue;
+        rc = slot_read(s, i, k, b, &src, &seq);
+        if (rc < 0) return NORLOG_IO;
+        if (rc == 1) continue;
+        s->tab[i].live &= ~((uint32_t)1u << k);
+        if (s->live) s->live--;
+        s->lost++;
+        b[2] = 0;
+        (void)wr(s, slot_off(s, i, k) + 2u, b + 2, 1u);
+    }
+    s->scrub = (uint16_t)((i + 1u) % s->n);
+    return NORLOG_OK;
+}
+
+uint32_t norlog_lost(const norlog_t *s)
+{
+    return s ? s->lost : 0;
+}
+
+unsigned norlog_bad(const norlog_t *s)
+{
+    unsigned n = 0;
+    if (s) for (unsigned i = 0; i < s->n; i++) n += s->tab[i].bad != 0;
+    return n;
 }

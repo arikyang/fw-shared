@@ -1,0 +1,19 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -246,7 +246,6 @@
+             free = free_count(s);
+         }
+         if (!free) {
+-            if (!retried_free && retry_bad_free(s)) { retried_free = 1; continue; }
+             if (!retried_empty && retry_bad_empty(s)) { retried_empty = 1; continue; }
+             return failed ? NORLOG_IO : NORLOG_FULL;
+         }
+@@ -594,7 +593,7 @@
+             if (rc == NORLOG_FULL && free_count(s) > 1u &&
+                 !open_free(s, 0xffffu, 0xffffu, 0)) rc = NORLOG_OK;
+             if (rc == NORLOG_FULL) {
+-                if (norlog_bad(s)) {
++                if (0) {
+                     int retry = retry_bad_free(s);
+                     if (retry_bad_empty(s)) retry = 1;
+                     if (retry) {

@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -420,7 +420,7 @@
+     if (wrc && rd(s, slot_off(s, i, k), check, slot_len(s))) return NORLOG_IO;
+     if (wrc && memcmp(zero, check, slot_len(s))) {
+         if (slot_crc_good(s, check)) return NORLOG_IO;
+-        if (refresh_sector(s, i)) return NORLOG_IO;
++        if (1) return NORLOG_IO;
+         mark_bad(s, i);
+         recompute_live(s);
+         return NORLOG_OK;

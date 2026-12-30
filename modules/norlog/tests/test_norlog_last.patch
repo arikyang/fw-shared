@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -728,7 +728,7 @@
+             uint32_t src = 0, seq = 0;
+             int rc = slot_read(s, i, k, b, &src, &seq);
+             if (rc < 0) return 0;
+-            if (rc == 1 && seq == high) {
++            if (rc == 1 && seq == high && (s->tab[i].live & ((uint32_t)1u << k))) {
+                 if (rec) memcpy(rec, b + 8, s->cfg.rec_len);
+                 return high;
+             }

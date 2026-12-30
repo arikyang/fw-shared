@@ -33,6 +33,8 @@
  *   up when NORLOG_STRIKES deletes in a row have failed; until then norlog_delete returns NORLOG_IO.
  * - Before only one free sector is left, that one is erased to make sure it works. If it still fails later, when it is needed for
  *   copying, appends return NORLOG_FULL until some sector has nothing live.
+ *   If a sector goes bad while records are being copied into it, its victim is not reclaimed either until that sector works
+ *   again: its header still names the victim, so reusing the victim could bring deleted records back. That costs two sectors.
  * - Avoided sectors are tried again when no good one is left, so a chip that failed for a moment is not lost.
  * - Boot does not erase unused sectors (thousands take minutes). Find and delete use the RAM summary first.
  */

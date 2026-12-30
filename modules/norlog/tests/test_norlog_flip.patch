@@ -1,0 +1,11 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -752,8 +752,6 @@
+         rc = slot_read(s, i, k, b, &src, &seq);
+         if (rc < 0) return NORLOG_IO;
+         if (rc == 1) continue;
+-        s->tab[i].live &= ~((uint32_t)1u << k);
+-        if (s->live) s->live--;
+         s->lost++;
+         b[2] = 0;
+         (void)wr(s, slot_off(s, i, k) + 2u, b + 2, 1u);
