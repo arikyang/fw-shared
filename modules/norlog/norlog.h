@@ -105,6 +105,10 @@ int      norlog_delete(norlog_t *s, uint32_t from, uint32_t to);
 /* How many more records fit, at least. Never too high; never 0 when everything is deleted. */
 uint32_t norlog_room(const norlog_t *s);
 
+/* Copies the newest record, also when it has been deleted, and returns its sequence number. 0: there is none, or it is damaged
+ * or cannot be read. For state that must survive a reboot and is already part of the record, such as its time. */
+uint32_t norlog_last(const norlog_t *s, uint8_t *rec);
+
 /* Checks the records of one sector per call, round and round. A record that reads back damaged twice in a row is given up: it is
  * deleted and counted in norlog_lost. Call it now and then, so that damage is noticed. NORLOG_IO: could not read, try again. */
 int      norlog_scrub(norlog_t *s);
