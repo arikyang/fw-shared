@@ -1,0 +1,21 @@
+--- a/modules/norlog/norlog.c
++++ b/modules/norlog/norlog.c
+@@ -74,7 +74,7 @@
+ 
+ static int header_valid(const norlog_t *s, const uint8_t h[NORLOG_HDR])
+ {
+-    return bytes_get_le(h, 4) == s->cfg.magic && h[18] == WRITE_MARK &&
++    return bytes_get_le(h, 4) == s->cfg.magic &&
+         bytes_get_le(h + 22, 2) == crc(h, 22);
+ }
+ 
+@@ -93,8 +93,7 @@
+ 
+ static int slot_crc_good(const norlog_t *s, const uint8_t *b)
+ {
+-    return b[3] == WRITE_MARK &&
+-        bytes_get_le(b, 2) == crc(b + 4, 4u + s->cfg.rec_len);
++    return bytes_get_le(b, 2) == crc(b + 4, 4u + s->cfg.rec_len);
+ }
+ 
+ static int slot_read(const norlog_t *s, unsigned i, unsigned k, uint8_t b[NORLOG_SLOT_MAX],

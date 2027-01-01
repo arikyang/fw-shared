@@ -3,7 +3,7 @@
 @@ -383,10 +383,6 @@
      memcpy(b + 8, rec, s->cfg.rec_len);
      bytes_put_le(b, crc(b + 4, 4u + s->cfg.rec_len), 2);
-     if (write_checked(s, slot_off(s, i, k), b, slot_len(s))) {
+     if (write_committed(s, slot_off(s, i, k), b, slot_len(s), 3u)) {
 -        s->tab[i].used = PENDING_APPEND;
 -        /* min_seq holds the slot to void until recover_pending rescans */
 -        s->tab[i].min_seq = k;
