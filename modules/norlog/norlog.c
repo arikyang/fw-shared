@@ -5,6 +5,7 @@
 
 #define PENDING_APPEND 30u
 #define PENDING_MOVE   31u
+#define WRITE_MARK     0x5au
 
 static uint32_t sector_off(const norlog_t *s, unsigned i)
 {
@@ -40,6 +41,16 @@ static int write_checked(norlog_t *s, uint32_t off, const void *p, size_t n)
     return NORLOG_OK;
 }
 
+static int write_committed(norlog_t *s, uint32_t off, uint8_t *p, size_t n, size_t mark_at)
+{
+    int rc;
+    p[mark_at] = 0xffu;
+    rc = write_checked(s, off, p, n);
+    p[mark_at] = WRITE_MARK;
+    if (rc) return rc;
+    return write_checked(s, off + (uint32_t)mark_at, p + mark_at, 1u);
+}
+
 static uint16_t crc(const uint8_t *p, size_t n)
 {
     return crc16_calc(&CRC16_CCITT_FALSE, p, n);
@@ -63,7 +74,8 @@ static int header_read(const norlog_t *s, unsigned i, uint8_t h[NORLOG_HDR])
 
 static int header_valid(const norlog_t *s, const uint8_t h[NORLOG_HDR])
 {
-    return bytes_get_le(h, 4) == s->cfg.magic && bytes_get_le(h + 22, 2) == crc(h, 22);
+    return bytes_get_le(h, 4) == s->cfg.magic && h[18] == WRITE_MARK &&
+        bytes_get_le(h + 22, 2) == crc(h, 22);
 }
 
 static int header_write(norlog_t *s, unsigned i, uint32_t gen, uint32_t next,
@@ -74,8 +86,15 @@ static int header_write(norlog_t *s, unsigned i, uint32_t gen, uint32_t next,
     bytes_put_le(h, s->cfg.magic, 4); bytes_put_le(h + 4, gen, 4);
     bytes_put_le(h + 8, next, 4); bytes_put_le(h + 12, src, 4);
     bytes_put_le(h + 16, victim, 2); bytes_put_le(h + 20, vgen, 2);
+    h[18] = WRITE_MARK;
     bytes_put_le(h + 22, crc(h, 22), 2);
-    return write_checked(s, sector_off(s, i), h, sizeof h);
+    return write_committed(s, sector_off(s, i), h, sizeof h, 18u);
+}
+
+static int slot_crc_good(const norlog_t *s, const uint8_t *b)
+{
+    return b[3] == WRITE_MARK &&
+        bytes_get_le(b, 2) == crc(b + 4, 4u + s->cfg.rec_len);
 }
 
 static int slot_read(const norlog_t *s, unsigned i, unsigned k, uint8_t b[NORLOG_SLOT_MAX],
@@ -83,15 +102,10 @@ static int slot_read(const norlog_t *s, unsigned i, unsigned k, uint8_t b[NORLOG
 {
     if (rd(s, slot_off(s, i, k), b, slot_len(s))) return -1;
     if (blank(b, slot_len(s))) return 0;
-    if (bytes_get_le(b, 2) != crc(b + 4, 4u + s->cfg.rec_len)) return 0;
+    if (!slot_crc_good(s, b)) return 0;
     *src = bytes_get_le(b + 4, 4);
     *seq = seq_of(s, b + 8);
     return 1;
-}
-
-static int slot_crc_good(const norlog_t *s, const uint8_t *b)
-{
-    return bytes_get_le(b, 2) == crc(b + 4, 4u + s->cfg.rec_len);
 }
 
 static int slot_seq_read(const norlog_t *s, unsigned i, unsigned k, uint32_t *seq)
@@ -481,7 +495,7 @@ static int compact(norlog_t *s)
             if (rd(s, slot_off(s, victim, k), b, slot_len(s))) return NORLOG_IO;
             uint32_t off = slot_off(s, dest, copied);
             uint8_t check[NORLOG_SLOT_MAX];
-            int wrc = wr(s, off, b, slot_len(s));
+            int wrc = write_committed(s, off, b, slot_len(s), 3u);
             if (rd(s, off, check, slot_len(s))) return NORLOG_IO;
             if (memcmp(b, check, slot_len(s))) {
                 if (wrc) {
@@ -623,7 +637,7 @@ int norlog_append(norlog_t *s, const uint8_t *rec, uint32_t cursor)
     bytes_put_le(b + 2, 0xff, 1); bytes_put_le(b + 4, cursor, 4);
     memcpy(b + 8, rec, s->cfg.rec_len);
     bytes_put_le(b, crc(b + 4, 4u + s->cfg.rec_len), 2);
-    if (write_checked(s, slot_off(s, i, k), b, slot_len(s))) {
+    if (write_committed(s, slot_off(s, i, k), b, slot_len(s), 3u)) {
         s->tab[i].used = PENDING_APPEND;
         /* min_seq holds the slot to void until recover_pending rescans */
         s->tab[i].min_seq = k;

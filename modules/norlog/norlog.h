@@ -8,15 +8,18 @@
  * Power may be lost during any step.
  *
  * Layout: `sectors` sectors of 4096 bytes from base. All integers are little endian.
- *   0    header, 24 bytes: magic 4, gen 4, next_seq 4, cursor 4, victim 2, reserved 2 (0xFFFF), victim_gen 2 (low 16 bits), crc 2
- *        crc is CRC16_CCITT_FALSE over the first 22 bytes. victim is a sector number starting at 1, 0xFFFF for none.
- *   24   up to 24 slots of 8 + rec_len: crc 2 (cursor and record), mark 1 (0xFF keep, 0x00 deleted), reserved 1 (0xFF),
+ *   0    header, 24 bytes: magic 4, gen 4, next_seq 4, cursor 4, victim 2, complete 1 (offset 18), reserved 1 (0xFF),
+ *        victim_gen 2 (low 16 bits), crc 2. victim is a sector number starting at 1, 0xFFFF for none.
+ *        crc is CRC16_CCITT_FALSE over the first 22 bytes, including complete (0x5A).
+ *   24   up to 24 slots of 8 + rec_len: crc 2 (cursor and record), mark 1 (0xFF keep, 0x00 deleted), complete 1 (offset 3),
  *        cursor 4, record
+ *        Headers and slots are written in two steps: write all bytes with complete left 0xFF, then write complete as 0x5A.
+ *        A header or slot without that marker is invalid.
  *
  * Rules. Look at tests/ before changing any of them.
- * - Opening a sector: erase first, write the header last. Never skip the erase because the sector reads blank:
+ * - Opening a sector: erase first, then write the header. Never skip the erase because the sector reads blank:
  *   an interrupted erase can look blank.
- * - A slot is blank only if every byte is 0xFF. A slot with a bad crc was torn; it is used up.
+ * - A slot is blank only if every byte is 0xFF. A slot with a missing completion marker or bad crc was torn; it is used up.
  * - A sector is retired by writing 0 over its magic. The highest gen is the head (being written); each new sector adds one.
  * - Reclaim only when the head is full and at most one sector is free. Pick the sector with the fewest live records, the head
  *   included, but never the one holding the newest record. Nothing live: retire it. Otherwise open a new sector that names

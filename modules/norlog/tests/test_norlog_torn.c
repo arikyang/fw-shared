@@ -67,6 +67,22 @@ static void header(void)
     nor_sim_free(&f);
 }
 
+/* 收下之後「寫完了」的記號壞一個位元：說得出來，之後還能一直存 */
+static void mark_flip(void)
+{
+    uint8_t r[NORLOG_REC_MAX];
+    nor_sim_init(&f, 6 * NORLOG_SECTOR, 3); good_wr = f.nor.write; good_er = f.nor.erase;
+    int ok = boot() == 0;
+    for (uint32_t q = 1; q <= 400; q++) {
+        model_rec(q, r); ok &= norlog_append(&ns, r, q) == 0;
+        if (q == 10) f.mem[NORLOG_HDR + 4 * (8 + MODEL_LEN) + 3] ^= 0x10;       /* 第 5 筆 */
+        if (q == 10) ok &= norlog_delete(&ns, 1, 4) == 0;
+        if (q % 10 == 0) ok &= norlog_delete(&ns, q == 10 ? 6 : q - 9, q - 1) == 0;
+    }
+    CHECK_AS(ok, "記號壞一個位元，之後每一筆都還存得進去");
+    nor_sim_free(&f);
+}
+
 int main(void)
 {
     model_cfg.rec_len = 158; model_cfg.seq_at = 2;
@@ -74,5 +90,6 @@ int main(void)
     slot(5, 12);                /* 序號只寫了一半 */
     slot(30, 60);               /* 第二個 sector */
     header();
+    mark_flip();
     return 0;
 }
