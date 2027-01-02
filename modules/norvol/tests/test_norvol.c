@@ -274,5 +274,37 @@ int main(void)
     }
     CHECK_AS(!stuck, "刪除途中讀錯一次：沒有刪不掉的");
     if (stuck) printf("%d 次\n", stuck);
+
+    /* 找的途中讀錯一次：會先跳過那一筆，之後還刪得掉 */
+    stuck = 0;
+    for (long at = 1; at <= 90; at++) for (int back = 0; back < 2; back++) {
+        start(4, 9); (void)boot();
+        for (int i = 0; i < 200; i++) (void)add();
+        (void)del(1, 5);
+        if (back) (void)norvol_find(&v, 150, NULL);                      /* 第 1 卷先關上，這一次會重新打開 */
+        f.fail_read = f.reads + at;
+        (void)norvol_find(&v, 1, NULL);
+        f.fail_read = 0;
+        if (del(6, 6) || norvol_find(&v, 1, NULL) != 7) stuck++;
+        nor_sim_free(&f);
+    }
+    CHECK_AS(!stuck, "找的途中讀錯一次：沒有刪不掉的");
+
+    /* 定期檢查放棄一筆之後又讀錯：那一筆還是算在壞掉的裡面 */
+    wrong = 0;
+    for (long at = 1; at <= 90; at++) {
+        start(5, 9); (void)boot();
+        for (int i = 0; i < 300; i++) (void)add();
+        (void)norvol_find(&v, 1, NULL);
+        for (uint32_t k = NORVOL_DIR(vols) * NORLOG_SECTOR; k < f.size; k++)
+            if ((k % NORLOG_SECTOR - NORLOG_HDR) % (8 + MODEL_LEN) == 8u + model_cfg.seq_at && bytes_get_le(f.mem + k, 4) == 5) f.mem[k + 4] ^= 1;
+        f.fail_read = f.reads + at;
+        for (unsigned i = 0; i < 4 * 3 * PER; i++) (void)norvol_scrub(&v);
+        f.fail_read = 0;
+        for (unsigned i = 0; i < 4 * 3 * PER; i++) (void)norvol_scrub(&v);
+        wrong += norvol_lost(&v) != 1;
+        nor_sim_free(&f);
+    }
+    CHECK_AS(!wrong, "定期檢查途中讀錯一次：壞掉的那一筆沒有漏算");
     return 0;
 }
