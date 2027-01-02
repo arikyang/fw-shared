@@ -224,5 +224,55 @@ int main(void)
     gone[1] = 1; dropped(1); damaged = 1;
     CHECK_AS(diff() == 0 && norvol_lost(&v) == 1, "關著的那一卷壞了一筆：打開時說得出來");
     nor_sim_free(&f);
+
+    /* 定期檢查：開著的每一卷都要輪到 */
+    start(5, 9); (void)boot();
+    for (int i = 0; i < 300; i++) (void)add();
+    (void)norvol_find(&v, 1, NULL); (void)norvol_find(&v, 80, NULL);                                  /* 第 1、2 卷開著，正在寫第 5 卷 */
+    for (uint32_t q = 1; q < next; q++) if (q == 5 || q == 85 || q == 295)
+        for (uint32_t at = NORVOL_DIR(vols) * NORLOG_SECTOR; at < f.size; at++)
+            if ((at % NORLOG_SECTOR - NORLOG_HDR) % (8 + MODEL_LEN) == 8u + model_cfg.seq_at && bytes_get_le(f.mem + at, 4) == q) f.mem[at + 4] ^= 1;
+    for (unsigned i = 0; i < 4 * 3 * PER; i++) (void)norvol_scrub(&v);
+    CHECK_AS(norvol_lost(&v) == 3, "定期檢查輪得到每一個開著的卷");
+    nor_sim_free(&f);
+
+    /* 不分卷時也一樣 */
+    nor_sim_init(&f, 5 * NORLOG_SECTOR, 1); next = 1; live = 0; damaged = 0; memset(keep, 0, sizeof keep); memset(gone, 0, sizeof gone);
+    ok = norvol_plain(&v, &f.nor, &model_cfg, 0, 5, tab) == 0;
+    for (int i = 0; i < 40; i++) ok &= add() == NORLOG_OK;
+    ok &= diff() == 0 && norvol_live(&v) == 40 && norvol_bad(&v) == 0;
+    f.mem[NORLOG_HDR + 20] ^= 4;
+    for (unsigned i = 0; i < 10; i++) (void)norvol_scrub(&v);
+    CHECK_AS(ok && norvol_lost(&v) == 1 && norvol_live(&v) == 39, "不分卷：和 norlog 一樣，也說得出壞了一筆");
+    nor_sim_free(&f);
+
+    /* 呼叫的人跳號之後換卷，第一筆還沒寫就斷電：cursor 還是最後收下的那一個 */
+    int wrong = 0, jumps = 0;
+    for (long k = 1; k <= 30; k++) {
+        start(4, 700 + (uint64_t)k); (void)boot();
+        for (int i = 0; i < 10; i++) (void)add();
+        v.log.next_seq = next = 5000;
+        f.cut = f.ops + k;
+        if (!NOR_CUT(&f, (void)add())) { nor_sim_free(&f); continue; }
+        f.cut = 0;
+        wrong += boot() != 0 || (v.log.cursor != src && v.log.cursor != model_src(5000));
+        jumps += v.log.next_seq >= 5000;
+        nor_sim_free(&f);
+    }
+    CHECK_AS(!wrong && jumps, "跳號後換卷時斷電：接得上來源");
+
+    /* 刪除途中偶爾讀錯一次：之後每一筆都還刪得掉 */
+    int stuck = 0;
+    for (long at = 1; at <= 250; at++) {
+        start(4, 9); (void)boot();
+        for (int i = 0; i < 200; i++) (void)add();
+        f.fail_read = f.reads + at;
+        for (uint32_t q = 1; q <= 20; q++) (void)del(q, q);
+        f.fail_read = 0;
+        for (uint32_t q; (q = norvol_find(&v, 1, NULL)) != 0 && q < 40;) { (void)del(q, q); if (norvol_find(&v, 1, NULL) == q) { stuck++; break; } }
+        nor_sim_free(&f);
+    }
+    CHECK_AS(!stuck, "刪除途中讀錯一次：沒有刪不掉的");
+    if (stuck) printf("%d 次\n", stuck);
     return 0;
 }

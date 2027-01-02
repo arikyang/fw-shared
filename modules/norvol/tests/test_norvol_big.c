@@ -49,7 +49,8 @@ int main(void)
     }
     CHECK_AS(ok, "補送全部，順序與內容正確");
     CHECK_AS((f.read_bytes - b0) / sent <= 3 * NORLOG_SECTOR, "補送一筆平均讀不超過 12 KB");
-    CHECK_AS(v.opens - o0 <= 2 * N + 10, "補送時每一卷只開一兩次");
+    CHECK_AS(v.opens - o0 <= N + 5, "補送時每一卷只開一次");
+    CHECK_AS(worst <= 1.2 * PER * NORLOG_SECTOR, "補送一筆最多只打開一卷");
     printf("補送 %u 筆：平均讀 %llu 位元組，最多一次 %llu KB，開了 %u 次\n", sent, (unsigned long long)(f.read_bytes - b0) / sent, (unsigned long long)worst / 1024, v.opens - o0);
     CHECK(norvol_delete(&v, 1, next) == 0 && norvol_live(&v) == 0);
     b0 = f.read_bytes;
