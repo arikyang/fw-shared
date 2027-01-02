@@ -1,0 +1,12 @@
+--- a/modules/norvol/norvol.c
++++ b/modules/norvol/norvol.c
+@@ -180,8 +180,7 @@
+         norvol_sum_t *s = &m->sum[i];
+         norlog_t *l;
+         int seen = 1;
+-        if (s->ent && s->kind == CLOSED) continue;
+-        if (!s->ent) seen = has_magic(v, i);
++                if (!s->ent) seen = has_magic(v, i);
+         if (!seen) {
+             s->room = (uint16_t)((m->per - 2u) * ((NORLOG_SECTOR - NORLOG_HDR) / (8u + cfg->rec_len) < NORLOG_SLOTS_MAX ?
+                                                   (NORLOG_SECTOR - NORLOG_HDR) / (8u + cfg->rec_len) : NORLOG_SLOTS_MAX));

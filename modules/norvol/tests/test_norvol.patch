@@ -1,0 +1,12 @@
+--- a/modules/norvol/norvol.c
++++ b/modules/norvol/norvol.c
+@@ -114,8 +114,7 @@
+     k = (unsigned)find_open(v, i);
+     q = norlog_find(l, 1, NULL);
+     v->m.sum[i].min = q ? q : next; v->m.sum[i].max = next - 1u;
+-    if (put(v, i, WRITING)) return NORLOG_IO;
+-
++    
+     refresh(v, old, &v->log);
+     v->m.sum[old].max = next - 1u;
+     t = v->log; v->log = *l; *l = t;
