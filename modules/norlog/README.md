@@ -2,7 +2,7 @@
 
 - **做什麼**　NOR Flash 上的環形日誌：固定長度的紀錄依序號寫入，可以不照順序移除，任何一步斷電都不掉已收下的資料
 - **何時用**　資料要先存著，等對方確認後才丟，例如斷線時累積量測值，恢復後補送。外接 SPI NOR、4 KB 的 sector、能逐 byte 寫入
-- **不適合**　設定（用 nvmcfg、abstore）、長度不固定的紀錄、滿了要覆蓋最舊的（這裡會拒收）、不能逐 byte 寫入的晶片內建 Flash、很短的紀錄（每個 sector 最多 24 筆，16 byte 的只用到一成空間，約 160 byte 最省）
+- **不適合**　設定（用 nvmcfg、abstore）、長度不固定的紀錄、滿了要覆蓋最舊的（這裡會拒收）、不能逐 byte 寫入的晶片內建 Flash、很短的紀錄（每個 sector 最多 24 筆，16 byte 的只用到一成空間，約 160 byte 最省）、sector 有幾千個而記憶體不夠（用 norvol）
 - **也叫做**　log, journal, ring buffer, circular log, store and forward, SPI NOR, data logger, power loss, wear leveling, 日誌, 環形緩衝, 斷電保護, 暫存, 斷線續傳, 磨損平均
 - **依賴**　crc16, bytepack
 
